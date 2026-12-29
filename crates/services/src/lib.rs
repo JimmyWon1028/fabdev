@@ -1559,10 +1559,20 @@ impl ServiceSupervisor {
     Ok(())
   }
 
+  fn editable_php_ini(&self, version: &PhpVersion) -> Result<PathBuf> {
+    let managed = managed_php_ini_path(&self.paths, version);
+    match generate_php_config(&self.paths, &self.runtimes, version) {
+      Ok(_) => Ok(managed),
+      //2026.12.29 by codex, A missing custom CA must not lock the user out of the INI editor.
+      #[cfg(windows)]
+      Err(error) if error.is::<fabdev_platform::php_trust::TrustError>() => Ok(managed),
+      Err(error) => Err(error),
+    }
+  }
+
   pub fn read_php_ini(&self, version: &PhpVersion) -> Result<String> {
-    let config = generate_php_config(&self.paths, &self.runtimes, version)?;
-    std::fs::read_to_string(managed_php_ini_path(&self.paths, version))
-      .with_context(|| format!("unable to read PHP {} configuration", config.version))
+    std::fs::read_to_string(self.editable_php_ini(version)?)
+      .with_context(|| format!("unable to read PHP {version} configuration"))
   }
 
   #[cfg(unix)]
@@ -1677,8 +1687,7 @@ impl ServiceSupervisor {
 
   pub async fn save_php_ini(&mut self, version: &PhpVersion, contents: &str) -> Result<()> {
     validate_php_ini_contents(contents)?;
-    generate_php_config(&self.paths, &self.runtimes, version)?;
-    let managed_path = managed_php_ini_path(&self.paths, version);
+    let managed_path = self.editable_php_ini(version)?;
     let previous = std::fs::read(&managed_path)?;
     let should_restart = self.expected_php_versions.contains(version);
     let mut restart_attempted = false;
@@ -2771,6 +2780,14 @@ fn generate_php_config(
   }
   let service_php_ini_contents =
     effective_php_ini_contents(&managed_php_ini_contents, cfg!(windows), &render_php);
+  #[cfg(windows)]
+  let service_php_ini_contents = fabdev_platform::php_trust::configure(
+    &service_php_ini_contents,
+    &php_service,
+    &paths.config.join("tls"),
+    tls::CA_COMMON_NAME,
+  )
+  .map_err(fabdev_platform::php_trust::TrustError)?;
   std::fs::write(&php_ini, service_php_ini_contents)?;
   #[cfg(unix)]
   {
@@ -7642,11 +7659,12 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       .add_site_config(&site)
       .await
       .expect("regenerate Site config");
-    assert_eq!(
-      std::fs::read_to_string(paths.services.join("php/8.2/php.ini"))
-        .expect("read service php.ini"),
-      "[PHP]\nmemory_limit = 256M\n"
-    );
+    let service = std::fs::read_to_string(paths.services.join("php/8.2/php.ini"))
+      .expect("read service php.ini");
+    #[cfg(unix)]
+    assert_eq!(service, "[PHP]\nmemory_limit = 256M\n");
+    #[cfg(windows)]
+    assert!(service.starts_with("[PHP]\nmemory_limit = 256M\n"));
     std::fs::remove_dir_all(root).expect("remove fixture");
   }
 
@@ -8079,7 +8097,14 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       std::fs::read_to_string(generated.php_ini).expect("read service php.ini");
 
     assert!(!contents.trim().is_empty());
+    #[cfg(unix)]
     assert_eq!(service_contents, contents);
+    #[cfg(windows)]
+    {
+      assert!(service_contents.starts_with(&contents));
+      assert!(service_contents.contains("curl.cainfo = "));
+      assert!(!contents.contains("curl.cainfo"));
+    }
     assert!(contents.contains("opcache"));
     assert!(!contents.contains("@RUNTIME_ROOT@"));
     assert!(!contents.contains("@SERVICE_ROOT@"));
@@ -8209,6 +8234,147 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       "8.5.11",
       "no-debug-non-zts-20250925",
     );
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn windows_php_follows_the_current_ca_across_versions_and_rebuilds() {
+    let root = std::env::temp_dir().join(format!("fabdev trust {}", Uuid::new_v4()));
+    let paths = AppPaths::from_root(&root);
+    let runtimes = RuntimePaths::from_runtime_root(&paths.runtimes);
+    let versions = ["8.2", "7.4"].map(|v| v.parse::<PhpVersion>().unwrap());
+    add_php_runtime(&runtimes.php, "8.2.35");
+    add_php_runtime(&runtimes.php, "7.4.33");
+    let bundle = |v| php_service_path(&paths, v).join("fabdev-curl-ca.pem");
+    for v in &versions {
+      let generated = generate_php_config(&paths, &runtimes, v).unwrap();
+      let ini = std::fs::read_to_string(generated.php_ini).unwrap();
+      assert!(ini.contains(&bundle(v).to_string_lossy().replace('\\', "/")));
+      assert!(!ini.contains("openssl.cafile"));
+      assert!(!std::fs::read_to_string(managed_php_ini_path(&paths, v))
+        .unwrap()
+        .contains("curl.cainfo"));
+    }
+    let first = ensure_local_ca(&paths).unwrap();
+    let old_root = std::fs::read_to_string(&first.certificate_path).unwrap();
+    for v in &versions {
+      let before = std::fs::read_to_string(bundle(v)).unwrap();
+      assert!(before.contains(old_root.trim()));
+      assert!(before.matches("BEGIN CERTIFICATE").count() > 1);
+    }
+    let custom = root.join("custom roots.pem");
+    let key = rcgen::KeyPair::generate().unwrap();
+    let other = rcgen::CertificateParams::default()
+      .self_signed(&key)
+      .unwrap()
+      .pem();
+    let input = format!("{other}{old_root}{old_root}");
+    std::fs::write(&custom, &input).unwrap();
+    let managed = managed_php_ini_path(&paths, &versions[0]);
+    let original = format!(
+      ";curl.cainfo = missing\n[curl]\ncurl.cainfo = \"{}\" ; custom\n[PATH=/example]\ndisplay_errors=Off\n",
+      custom.display()
+    );
+    std::fs::write(&managed, &original).unwrap();
+    let config = generate_php_config(&paths, &runtimes, &versions[0]).unwrap();
+    let ini = std::fs::read_to_string(config.php_ini).unwrap();
+    assert!(ini.find("fabdev-curl-ca.pem").unwrap() < ini.find("[PATH=").unwrap());
+    let text = std::fs::read_to_string(bundle(&versions[0])).unwrap();
+    assert_eq!(text.matches("BEGIN CERTIFICATE").count(), 2);
+    assert!(text.contains(other.trim()));
+    std::fs::remove_file(first.certificate_path).unwrap();
+    let second = ensure_local_ca(&paths).unwrap();
+    let current = std::fs::read_to_string(second.certificate_path).unwrap();
+    for v in &versions {
+      let rotated = std::fs::read_to_string(bundle(v)).unwrap();
+      assert!(!rotated.contains(old_root.trim()));
+      assert_eq!(rotated.matches(current.trim()).count(), 1);
+      generate_php_config(&paths, &runtimes, v).unwrap();
+      assert_eq!(rotated, std::fs::read_to_string(bundle(v)).unwrap());
+    }
+    assert_eq!(std::fs::read_to_string(managed).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(custom).unwrap(), input);
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn windows_php_trust_survives_managed_and_system_mariadb_switches() {
+    let root = std::env::temp_dir().join(format!("fabdev-php-db-{}", Uuid::new_v4()));
+    let paths = AppPaths::from_root(&root);
+    let runtimes = RuntimePaths::from_runtime_root(&paths.runtimes);
+    add_php_runtime(&runtimes.php, "8.2.35");
+    let v = "8.2".parse().unwrap();
+    let ca = ensure_local_ca(&paths).unwrap();
+    let cert = std::fs::read_to_string(ca.certificate_path).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let settings = default_mariadb_settings(&paths, listener.local_addr().unwrap().port());
+    save_mariadb_settings_file(&paths, &settings).unwrap();
+    let db = paths.services.join("mariadb");
+    std::fs::create_dir_all(&db).unwrap();
+    let pid = db.join("mariadb.pid");
+    for managed in [false, true, false] {
+      if managed {
+        std::fs::write(&pid, std::process::id().to_string()).unwrap();
+      } else if pid.exists() {
+        std::fs::remove_file(&pid).unwrap();
+      }
+      let expected = if managed {
+        db.join("mariadb.sock")
+      } else {
+        settings.system_socket.clone()
+      };
+      assert_eq!(effective_mariadb_php_socket(&paths, &settings), expected);
+      generate_php_config(&paths, &runtimes, &v).unwrap();
+      let bundle = php_service_path(&paths, &v).join("fabdev-curl-ca.pem");
+      assert!(std::fs::read_to_string(bundle)
+        .unwrap()
+        .contains(cert.trim()));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn windows_php_validates_custom_trust_and_the_fabdev_fingerprint() {
+    let root = std::env::temp_dir().join(format!("fabdev-trust-{}", Uuid::new_v4()));
+    let paths = AppPaths::from_root(&root);
+    let runtimes = RuntimePaths::from_runtime_root(&paths.runtimes);
+    let v = "8.2".parse().unwrap();
+    add_php_runtime(&runtimes.php, "8.2.35");
+    ensure_local_ca(&paths).unwrap();
+    let custom = root.join("custom.pem");
+    let managed = managed_php_ini_path(&paths, &v);
+    std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+    let pem = rcgen::CertificateParams::default()
+      .self_signed(&rcgen::KeyPair::generate().unwrap())
+      .unwrap()
+      .pem();
+    std::fs::write(
+      &custom,
+      format!("{pem}-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----\n"),
+    )
+    .unwrap();
+    let ini = format!("openssl.cafile = '{}'\n", custom.display());
+    std::fs::write(&managed, &ini).unwrap();
+    let config = generate_php_config(&paths, &runtimes, &v).unwrap();
+    let service = std::fs::read_to_string(config.php_ini).unwrap();
+    assert!(service.contains("openssl.cafile = \""));
+    let bundle = php_service_path(&paths, &v).join("fabdev-curl-ca.pem");
+    let before = std::fs::read_to_string(&bundle).unwrap();
+    assert!(before.contains(pem.trim()));
+    assert!(!before.contains("PRIVATE KEY"));
+    std::fs::write(&custom, "not a CA").unwrap();
+    assert!(generate_php_config(&paths, &runtimes, &v).is_err());
+    let supervisor =
+      ServiceSupervisor::new(paths.clone(), runtimes.clone(), ServicePorts::system());
+    assert_eq!(supervisor.read_php_ini(&v).unwrap(), ini);
+    std::fs::write(&custom, pem).unwrap();
+    std::fs::write(paths.config.join("tls/ca.sha256"), "0".repeat(64)).unwrap();
+    assert!(generate_php_config(&paths, &runtimes, &v).is_err());
+    assert_eq!(std::fs::read_to_string(bundle).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(managed).unwrap(), ini);
+    std::fs::remove_dir_all(root).unwrap();
   }
 
   #[test]

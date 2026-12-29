@@ -1,6 +1,6 @@
 # fabDev 穩定基線與 Roadmap
 
-> 更新日期：2026-10-25
+> 更新日期：2026-12-29
 > 目前階段：[`v0.1.32`](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.32) 是公開 Latest Stable，依 Windows-first 順序發布 Windows 11 x64 Community Installer，現已補齊同版 macOS 13+ ARM64 Community DMG。Agent Protocol 為 `44`；Latest Manifest 同時且只列 Windows x64 與 macOS ARM64 Installer。選裝 Runtime 由 [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes/releases) 獨立管理，Latest Catalog 為 `catalog-v5`（最低 App `0.1.32`）。
 
 ## 階段結論
@@ -8,6 +8,15 @@
 fabDev Desktop Community `v0.1.32` 已完成 Windows-first Publish 與同版 macOS ARM64 補發布。Release ID `423122317` 的 7 個 App-only Assets 共 167,216,189 bytes，已全部匿名公開下載驗證；Latest Manifest 同時且只列 Windows x64 與 macOS ARM64 Installer。Windows Binary 及個別 checksum 的 Asset ID／大小／digest／位元組、Annotated Tag／Commit、Release 與 Manifest 的固定時間均未改變。專案目前以穩定維護為優先，下方未完成項目不得描述為已完成。
 
 前版 `v0.1.31` 的跨平台 Assets 保持可用；目前最新 Windows 與 macOS Installer 均為 `0.1.32`。
+
+## 2026-12-29 Windows x64 0.1.33 測試候選（未發布）
+
+- 本次沿用 0.1.32 及其後移除 Connect 發行附件的修正，進版至 0.1.33。Protocol 44、安裝與更新程序、bundled Runtime 及線上 Runtime Catalog 均維持原樣。只建置 Windows x64 測試安裝包，待 Repository Owner 驗收。
+- Windows 受管 PHP-CGI 使用 `services/php/<minor>/php.ini`。PHP 8.2 的 cURL 優先讀取 `openssl.cafile`，其次讀取 `curl.cainfo`。原設定未包含本機 CA 時，連向 HTTPS Proxy 會回 cURL 60、驗證碼 20。
+- Agent 按版本產生 `services/php/<minor>/fabdev-curl-ca.pem`。保留有效的自訂 CA 檔案來源，未指定時依序使用可用的 OpenSSL 憑證檔或 Windows ROOT 的 TLS 伺服器信任來源。排除舊的 fabDev 根，核對本機 CA 指紋後加入目前的公開根。首次簽發和重新簽發時更新既有信任包。原始 INI 和自訂 PEM 保持不變。Windows ROOT 快照不會自行補齊缺少的公開根，使用者改動外部 CA 檔後須重建服務設定。
+- 進版前已在隔離的 Windows 11 環境以 PHP 8.2.35、OpenSSL 3.0.22、Nginx 1.30.4 重現並驗證修正。以站台服務 INI 執行 CLI 和實際 CGI，保持主機與鏈驗證，僅做 TLS 握手，未指定 CURLOPT_CAINFO。兩者從 60/20 變為 0/0。原先可用的公開與自訂 CA 保持 0/0，未信任 CA、主機不符、輪替前的憑證均被拒絕。7.4.33 與 8.2.35 切換、重建、重啟及 CA 輪替通過。靜態站台 PHP 仍回 403。
+- 提交前 `pnpm test` 通過 Desktop 178、Release 26、Rust workspace 346、Helper 10 項，共 560 項，另有 7 項外部環境測試 ignored。`pnpm lint` 與 `git diff --check` 通過。
+- 測試安裝前完整退出原版。安裝後啟動 Web 服務即可重建設定，不需手改 PHP、重新建立 CA 或同步檔案到應用專案。候選安裝與應用端的實際操作另行驗收。本次未建立發行 Tag 或上架 Stable。
 
 ## 2026-10-25：撤下 0.1.32 遺留的 Connect 下載附件（本機未更新）
 
