@@ -83,7 +83,7 @@ Windows 修正與發布採分段 Gate，不得因每個小問題重跑整套流�
 
 後續 App 版本固定由 Windows x64 推進版本號：先完成 Windows 實作、候選、CI 與 Repository Owner 實機 Gate；取得明確 Publish 授權後發布 Windows-first Stable Release。macOS ARM64 不獨立進版，也不阻擋 Windows 繼續下一個 App 版本；Repository Owner 可選擇暫時忽略 macOS，較舊且尚未包含 macOS Asset 的 Windows-first 版本不必逐版補齊。
 
-Windows-first 只代表開發、推送與發布順序，不代表產品或版本是 Windows-only。共用 Domain Logic、Agent Protocol、TypeScript Contracts、設定格式與 UI 契約必須從實作開始就保留兩平台一致性；不得因 macOS 延後發布而加入未說明的 `platform` 條件或破壞既有 macOS 能力。Windows Publish 完成後即可結束該次 Windows Release 並開始下一個 Windows App 版本；Release Notes 與 `docs/FABDEV_PROGRESS.md` 必須使用 Windows-first，並如實標示當下只先提供 Windows x64 Asset 及是否已包含 macOS，不得把尚未補入的 macOS 描述為已發布。
+Windows-first 只代表開發、推送與發布順序，不代表產品或版本是 Windows-only。共用 Domain Logic、Agent Protocol、TypeScript Contracts、設定格式與 UI 契約必須從實作開始就保留兩平台一致性；不得因 macOS 延後發布而加入未說明的 `platform` 條件或破壞既有 macOS 能力。Windows Publish 完成後即可結束該次 Windows Release 並開始下一個 Windows App 版本；Release Notes 與 `docs/FABDEV_PROGRESS.md` 應如實說明已提供哪些平台的安裝包。GitHub Release 名稱及發布說明主標題固定為 `fabDev <版本號>`，例如 `fabDev 0.1.34`。公開說明不使用「Windows-first」字樣。
 
 Repository Owner 要求補 macOS 時，只補當時最新 Windows Stable 的相同版本，並使用該版本已發布 Annotated Tag 的相同程式碼與 Tag Commit；不得替較舊且尚未包含 macOS Asset 的 Windows-first Release 補版後把它重新設為 Latest。補版不增加版本號、不建立或移動 Tag，也不重新建置或覆蓋已發布的 Windows Binary。若 macOS 建置或驗證發現必須修改任何程式碼、共用設定或既有 Binary，禁止把不同 Commit 或 dirty-worktree 產物補入原 Release；必須停止並告知 Repository Owner，先把修正納入下一個 Windows Patch 版本並完成 Windows-first Publish，之後 macOS 再補該最新版本。已發布 Release 的同版補齊只能新增 macOS DMG 與其個別 checksum，並依 `docs/PUBLIC_RELEASE_SPEC.md` 替換跨平台 `SHA256SUMS`、App Manifest、Stable Manifest 與 Release Notes；Windows Setup、fabDev Connect、其個別 checksum、版本、Tag、Commit、`publishedAt` 與 Release ID 必須保持不變。
 

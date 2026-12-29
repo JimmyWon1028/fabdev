@@ -1,15 +1,25 @@
 # fabDev 穩定基線與 Roadmap
 
 > 更新日期：2026-12-29
-> 目前階段：[0.1.33 Latest Stable](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.33) 已依 Windows-first 順序發布 Windows 11 x64 並補齊 macOS 13+ ARM64。Agent Protocol 為 `44`。選裝 Runtime 由 [fabdev-runtimes 的 catalog-v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 獨立管理。
+> 目前階段：[fabDev 0.1.34](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.34) 已提供 Windows 11 x64 與 macOS 13+ ARM64，Agent Protocol 為 `45`。選裝 Runtime 由 [fabdev-runtimes 的 catalog-v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 獨立管理。
 
-## 2026-12-29 Windows x64 0.1.34 測試候選（未發布）
+## 2026-12-29 fabDev 0.1.34 補齊 macOS ARM64
 
-- 以正式標籤 `v0.1.33` 的原始碼與 `main` 的發布紀錄整合。App 0.1.34、Agent Protocol 45。保留 Windows PHP 憑證信任、PHP 8.5 內建 OPcache、原有 bundled Runtime 與已移除 Connect 的發行流程。Runtime Catalog v7 獨立發布，未重包或變更任何 Runtime。
-- Sites 顯示實際完整版本，可逐站選取同系列不同 PHP。舊有系列選擇保持自動解析，固定版本缺少時回復切換。使用中或全域版本仍受保護。PHP 清單逐版顯示可用套件，移除後可重新安裝。Windows 用獨立 FastCGI 端點，macOS 使用獨立 PHP-FPM Socket。
-- 提交前通過 `pnpm test` 共 569 項（Desktop 182、Release 26、Rust 351、Helper 10），另略過 7 項 Rust 測試。`pnpm lint`、前端建置與 `git diff --check` 通過。
-- 隔離 macOS Agent 經 Nginx 同時取得 PHP 8.4.24、8.4.27、8.4.29 的 HTTP 200，單站切換、使用中移除保護、缺版回復、重啟及停止後 Port、Socket、PID 清理均通過。首次在重啟回應後立即連暫存埠曾遇到拒絕連線，改由測試程式等待該埠就緒再驗證，兩次啟動分別等候 25 和 23 毫秒。
-- Windows 候選由推送至 `main` 觸發一次。上傳前核對 NSIS 版本、完整性與必要檔案，輸出安裝程式 SHA-256。待 Repository Owner 實機驗收。正式版仍為 0.1.33，未建立新版 Tag、Draft 或 macOS 安裝包。
+- 依指定格式將 GitHub Release 與說明主標題統一為 `fabDev 0.1.34`。後續版本沿用 `fabDev <版本號>`，平台資訊放在內文。公開頁面、標籤、發布時間與七個附件已核對。
+
+- 從 `v0.1.34` 的相同提交 `8b5a4b0700faed7eea49612bafe769f1f6289a3d` 建立乾淨的隔離工作目錄。Desktop 182、Release 26、Rust 351、Helper 10 項測試通過，另略過 7 項 Rust 測試。lint 和 Git 差異檢查通過。使用 `pnpm run build:community:macos` 重新打包。
+- [macOS 13+ ARM64 DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.34/fabDev-Community-0.1.34-macos-arm64.dmg) 為 116,658,137 bytes，SHA-256 `ab5697c4a01456742b86633b508500108198a0b10ae586ac96c82ed8c8660053`。通過磁碟映像驗證、外部與 28 份內部校驗、App／CLI／Agent 版本、含 Helper 在內的四個 ARM64 執行檔架構、最低系統版本、動態相依與 ad-hoc 簽章檢查。未執行使用者端安裝、啟動或移除。
+- 已核對 0.1.33 的公開 DMG、封裝腳本、內建清單、描述檔及 SHA-256。重用 dnsmasq 2.93、Nginx 1.30.4、PHP 7.4.33 與 8.2.35，四個封裝均與上一版逐位元相同。未變更選裝 Runtime 或 Catalog。
+- 原 Release `502423060` 新增 DMG 及其個別校驗檔，替換 `SHA256SUMS`、App 與 Stable Manifest，更新中英文發布說明。保留原標籤、提交、發布時間和 Manifest 的 `publishedAt`。Windows 安裝包與個別校驗檔的 Asset ID、大小、digest 和內容未變。
+- 七個公開附件共 166,749,412 bytes，已匿名下載核對 GitHub digest、大小、逐位元內容、個別與總 SHA-256。Latest 的兩份更新清單逐位元一致，只列 Windows x64 與 macOS ARM64。
+
+## 2026-12-29 fabDev 0.1.34
+
+- Repository Owner 確認 Windows 實機驗收通過並核准正式發布。沿用 [Windows x64 CI 52526254778](https://github.com/JimmyWon1028/fabdev/actions/runs/52526254778) 的 Artifact `18147158338`，未重建安裝包。Annotated Tag `v0.1.34` 的 Tag Object 為 `c964840d28b0d2ee29eaf1f7cb0924d9b0d7d9f4`，指向 [main 提交 8b5a4b0](https://github.com/JimmyWon1028/fabdev/commit/8b5a4b0700faed7eea49612bafe769f1f6289a3d)。
+- Sites 支援指定完整 PHP 版本，PHP 頁面依實際使用版本統計和保護，清單保留可重新安裝的舊版本。候選版提交前通過 569 項自動測試、lint 和前端建置。Windows CI 通過 FastCGI、Rust、NSIS 檢查，正式發布前另通過 26 項發布規則測試。
+- [Windows 安裝包](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.34/fabDev-Community-0.1.34-windows-x64-setup.exe) 為 50,087,997 bytes，Asset ID `965231710`，SHA-256 `679c2d905ad56745e026cda240ecd173f6a53baadb0cc42c074adf30bfe073f5`。Setup 與 Desktop 版本均為 0.1.34.0，Desktop、Agent、Helper、PHP CLI 與 CGI 均為 x64。內建 Runtime 與 0.1.33 比對，199 個檔案逐位元相同，manifest.json 僅欄位排序不同。PHP 7.4.33 與 8.2.35 的檔案也已核對官方 ZIP。
+- Release ID `502423060` 於 2026-12-29 21:24:58（Asia/Taipei）發布為 Latest Stable。Manifest 的 `publishedAt` 固定為 `2026-12-29T13:21:46Z`。5 個附件共 50,090,157 bytes，草稿及正式發布後均回下載比對 GitHub digest、大小、內容、個別與總 SHA-256。匿名 Latest 頁面與兩份 Manifest 驗證通過，僅列 Windows x64，未殘留草稿。
+- 首次發布時先提供 Windows 11 x64，現已補齊 macOS ARM64。未重打或更動線上 Runtime。0.1.33 的公開附件維持原狀。
 
 ## 2026-12-29 PHP 移除後重新安裝與 Runtime Catalog v7
 

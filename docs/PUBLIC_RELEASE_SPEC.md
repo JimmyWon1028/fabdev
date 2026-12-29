@@ -55,6 +55,7 @@ Runtime download page: https://github.com/JimmyWon1028/fabdev-runtimes/releases
 
 - App 版本使用 SemVer，例如 `0.1.0`、`0.1.1`、`0.2.0`。
 - Git Tag 使用 `v<version>`，例如 `v0.1.0`。
+- 自 0.1.34 起，GitHub Release 名稱與發布說明主標題一律使用 `fabDev <version>`，例如 `fabDev 0.1.34`。手動發布、建立草稿與補齊平台時均沿用相同格式。標題不加 `v`、平台或發行通道後綴。內文直接列出已提供的安裝包，不使用「Windows-first」字樣。
 - Tag 必須建立在已通過發布檢查的 `main` Commit。
 - 公開過的 Tag 與已存在平台的安裝包不得覆蓋或重用；任何程式內容修正都必須增加版本號並建立新 Release。
 - Repository Owner 若明確要求 Windows-first Publish 後以同一 App 版本補齊原本缺少的 macOS 平台，可新增同版本 DMG 與 checksum，並只為加入新平台而替換 `SHA256SUMS`、`fabdev-app-v1.json`、`fabdev-stable-v1.json` 與 Release Notes。既有 Windows Binary、其個別 checksum、版本、Tag、Commit、`publishedAt` 與 GitHub Release ID 必須保持不變；這是缺少平台補齊，不可用於修正或替換已發布 Binary。

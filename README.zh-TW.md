@@ -48,9 +48,9 @@ open target/debug/bundle/macos/fabDev.app
 
 ### 目前發布狀態
 
-[v0.1.33](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.33) 是目前的 Latest Stable。依 Windows-first 順序發布 Windows 11 x64 安裝包後，已從同一標籤補齊 [macOS 13+ ARM64 Community DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.33/fabDev-Community-0.1.33-macos-arm64.dmg)。本版修正 Windows 受管 PHP cURL 無法驗證本機 HTTPS Proxy 的問題，保留原有 CA 來源與 TLS 驗證。Agent Protocol 維持 `44`。
+[fabDev 0.1.34](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.34) 為目前的 Latest Stable。同一標籤提供 Windows 11 x64 安裝包與 [macOS 13+ ARM64 Community DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.34/fabDev-Community-0.1.34-macos-arm64.dmg)。Sites 顯示實際使用的完整 PHP 版本，可逐站指定已安裝的版本。Agent Protocol 為 `45`。
 
-[Windows CI](https://github.com/JimmyWon1028/fabdev/actions/runs/52498529144) 與 Windows 實機驗收通過。macOS 建置通過 560 項自動測試與 lint，7 項 Rust 測試略過。全部 7 個附件均已匿名下載驗證，Windows 安裝包保持原檔。更新清單只列 Windows x64 與 macOS ARM64。DMG SHA-256 為 `60975c1c7f4dfbc3ba424a1b1caa68452b34e1356714b7c73e565ea6d866e11f`。
+[Windows CI](https://github.com/JimmyWon1028/fabdev/actions/runs/52526254778) 與 Windows 實機驗收通過，Windows 安裝包維持原檔。macOS 建置通過 569 項測試與 lint，另略過 7 項 Rust 測試。全部 7 個附件均已匿名下載驗證。DMG 的 SHA-256 為 `ab5697c4a01456742b86633b508500108198a0b10ae586ac96c82ed8c8660053`。
 
 ## Unsigned Community Build
 
@@ -60,11 +60,11 @@ open target/debug/bundle/macos/fabDev.app
 pnpm run build:community:macos
 ```
 
-產物位於 `artifacts/fabDev-Community-<version>-macos-arm64.dmg`，並附有同名 `.sha256`。目前 macOS Community DMG 為 v0.1.33，內建 PHP 7.4.33、PHP 8.2.35、Nginx 1.30.4 與 dnsmasq 2.93，另包含唯一的 `demo.test` 範例及可雙擊的安裝與移除程序。PHP 8.4.29／8.5.12、MariaDB 12.3.2 與 Node.js 20／24 是由 [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) 獨立發布的選裝 Runtime Package，需由主控台另外安裝，不放入 App Release。內建 PHP 以目前確認的設定作為初始 `php.ini`，其中 `upload_max_filesize` 與 `post_max_size` 均為 64M；首次啟動會依使用者目錄產生正確的 Runtime、Log 與 Session 路徑，不包含建置電腦的絕對路徑。本機候選包與 GitHub Actions Release Assets 都會依發布流程完成完整性驗證。
+產物位於 `artifacts/fabDev-Community-<version>-macos-arm64.dmg`，並附有同名 `.sha256`。目前 macOS Community DMG 為 v0.1.34，內建 PHP 7.4.33、PHP 8.2.35、Nginx 1.30.4 與 dnsmasq 2.93，另包含唯一的 `demo.test` 範例及可雙擊的安裝與移除程序。PHP 8.4.29／8.5.12、MariaDB 12.3.2 與 Node.js 20／24 是由 [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) 獨立發布的選裝 Runtime Package，需由主控台另外安裝，不放入 App Release。內建 PHP 以目前確認的設定作為初始 `php.ini`，其中 `upload_max_filesize` 與 `post_max_size` 均為 64M；首次啟動會依使用者目錄產生正確的 Runtime、Log 與 Session 路徑，不包含建置電腦的絕對路徑。本機候選包與 GitHub Actions Release Assets 都會依發布流程完成完整性驗證。
 
 Community 安裝程式會驗證 DMG 內的 `SHA256SUMS`，再要求一次管理員權限安裝 `/Applications/fabDev.app` 與固定功能的 LaunchDaemon。更新會保留 Sites、Runtime 與 `php.ini`；移除程序預設保留資料，只有使用者再次確認才會把資料移到垃圾桶。完整操作說明在 [`distribution/macos/community/INSTALL.zh-TW.md`](distribution/macos/community/INSTALL.zh-TW.md)。
 
-App 公開下載使用 [fabdev GitHub Releases](https://github.com/JimmyWon1028/fabdev/releases)；Windows x64 與 macOS ARM64 均為 `v0.1.33`。`v0.1.21` 起 App 與 Runtime 分離；`v0.1.32` 取消 Connect 後，App Release 只提供 App Installer、App Manifest 與 SHA-256；Runtime Catalog 與 Package 改由 [fabdev-runtimes Releases](https://github.com/JimmyWon1028/fabdev-runtimes/releases) 獨立管理。Stable 版的版本、Asset 命名、Manifest、SHA-256、Draft／Publish、同版平台補齊與回復契約見 [`docs/PUBLIC_RELEASE_SPEC.md`](docs/PUBLIC_RELEASE_SPEC.md)。`pnpm run release:prepare -- ...` 只整理已存在的 App 安裝包並產生 Manifest／Checksum，不會觸發打包或發布，也拒絕 Runtime Package 輸入。`.github/workflows/release-draft.yml` 只接受手動雙重確認與既有 Tag，且只能建立或補齊 Draft；Stable Publish 仍需 Repository Owner 另行明確核准。
+App 公開下載使用 [fabdev GitHub Releases](https://github.com/JimmyWon1028/fabdev/releases)；Windows x64 與 macOS ARM64 均為 `v0.1.34`。`v0.1.21` 起 App 與 Runtime 分離；`v0.1.32` 取消 Connect 後，App Release 只提供 App Installer、App Manifest 與 SHA-256；Runtime Catalog 與 Package 改由 [fabdev-runtimes Releases](https://github.com/JimmyWon1028/fabdev-runtimes/releases) 獨立管理。Stable 版的版本、Asset 命名、Manifest、SHA-256、Draft／Publish、同版平台補齊與回復契約見 [`docs/PUBLIC_RELEASE_SPEC.md`](docs/PUBLIC_RELEASE_SPEC.md)。`pnpm run release:prepare -- ...` 只整理已存在的 App 安裝包並產生 Manifest／Checksum，不會觸發打包或發布，也拒絕 Runtime Package 輸入。`.github/workflows/release-draft.yml` 只接受手動雙重確認與既有 Tag，且只能建立或補齊 Draft；Stable Publish 仍需 Repository Owner 另行明確核准。
 
 公開發布分成兩個互不綁定版本的儲存庫：
 
@@ -73,7 +73,7 @@ App 公開下載使用 [fabdev GitHub Releases](https://github.com/JimmyWon1028/
 | [`JimmyWon1028/fabdev`](https://github.com/JimmyWon1028/fabdev) | Desktop App、macOS DMG、Windows Setup、App Manifest | 使用 App SemVer 與 `v<version>` Tag |
 | [`JimmyWon1028/fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) | Runtime Catalog、選裝 Runtime Package 及 checksum | 使用單調遞增的 `catalog-vN`，不跟隨 App 版號 |
 
-[Runtime Catalog v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 提供 Windows x64 12 項與 macOS ARM64 11 項，最低需求為 App 0.1.32 和 Agent Protocol 37。Windows 0.1.34 測試候選版（Protocol 45）按完整版本列出 PHP，各站台可指定已安裝的版本。移除後只要清單仍有對應套件，就能重新安裝。正式版 0.1.33 仍按系列顯示線上版本。
+[Runtime Catalog v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 提供 Windows x64 12 項與 macOS ARM64 11 項，最低需求為 App 0.1.32 和 Agent Protocol 37。兩平台的 PHP 頁面都會列出完整版本。移除未使用的版本後，只要線上清單仍有對應套件，就能重新安裝。
 
 Windows x64 使用 Current User NSIS 單檔安裝程式；完整的建置環境、Runtime／sidecar 準備、Windows 11 驗收及除錯經驗整理在 [`docs/WINDOWS_X64_PACKAGING.md`](docs/WINDOWS_X64_PACKAGING.md)。
 

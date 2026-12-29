@@ -510,7 +510,7 @@ jobs:
             printf '# fabDev %s\n\n' "$VERSION"
             printf '> Draft only - do not publish before release asset validation.\n\n'
             printf '## Unsigned Community Build\n\n'
-            printf 'This Windows-first release currently provides the Windows x64 build, which does not use Windows Code Signing.\n\n'
+            printf 'The unsigned Windows x64 installer is available. The macOS installer is pending.\n\n'
             printf 'Verify the downloaded installer against SHA256SUMS before installation.\n\n'
             printf 'Runtime Catalogs and Runtime Packages are published separately from JimmyWon1028/fabdev-runtimes.\n\n'
             printf '## Release checklist\n\n'

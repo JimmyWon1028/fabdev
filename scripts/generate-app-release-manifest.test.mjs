@@ -468,8 +468,11 @@ test('keeps the Draft Release workflow manual and unable to publish', async () =
   assert.match(workflow, /if: inputs\.release_scope == 'windows'/)
   assert.match(
     workflow,
-    /This Windows-first release currently provides the Windows x64 build, which does not use Windows Code Signing/
+    /The unsigned Windows x64 installer is available\. The macOS installer is pending\./
   )
+  assert.match(workflow, /--title "fabDev \$VERSION"/)
+  assert.equal(workflow.split("printf '# fabDev %s\\n\\n'").length - 1, 3)
+  assert.doesNotMatch(workflow, /printf [^\n]*Windows-first/i)
   assert.match(workflow, /Runtime Catalogs and Runtime Packages are published separately/)
   assert.match(workflow, /inputs\.release_scope == 'macos'/)
   assert.match(workflow, /Download and validate existing Windows-first Draft assets/)
