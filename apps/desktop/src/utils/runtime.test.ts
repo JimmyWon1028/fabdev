@@ -78,14 +78,15 @@ describe('PHP Runtime presentation', () => {
     ])
   })
 
-  it('marks the newest installed patch when a newer Catalog patch is available', () => {
+  it('offers the new patch separately and keeps previous installations', () => {
     const installedPatches = [
       ...installed,
       { version: '8.2.31', series: '8.2', active: false, sites: [] }
     ]
     const rows = buildCatalogRuntimeRows(installedPatches, [onlinePhp('8.2.34')])
 
-    expect(rows.find((row) => row.version === '8.2.33')).toMatchObject({
+    expect(rows.find((row) => row.version === '8.2.34')).toMatchObject({
+      runtime: null,
       state: 'update-available',
       artifact: { version: '8.2.34' }
     })
@@ -102,11 +103,30 @@ describe('PHP Runtime presentation', () => {
       { ...onlinePhp('24.19.0'), name: 'node' }
     ])
 
-    expect(rows).toHaveLength(2)
+    expect(rows).toHaveLength(3)
+    expect(rows.find((row) => row.version === '8.2.32')?.state).toBe('not-installed')
     expect(rows.find((row) => row.series === '8.2')).toMatchObject({
       state: 'installed',
       artifact: null
     })
+  })
+
+  it('keeps each removed patch installable next to a newer patch of the same series', () => {
+    const versions = ['8.4.29', '8.4.27', '8.4.24']
+    const catalog = versions.map(onlinePhp)
+    const local = versions.map((version) => ({
+      version, series: '8.4', active: false, sites: []
+    }))
+    for (const removed of versions) {
+      const rows = buildCatalogRuntimeRows(local.filter((r) => r.version !== removed), catalog)
+      expect(rows.map((row) => row.version)).toEqual(versions)
+      expect(rows.find((row) => row.version === removed)).toMatchObject({
+        runtime: null, artifact: { version: removed }
+      })
+      expect(rows.filter((row) => row.runtime)).toHaveLength(2)
+    }
+    expect(buildCatalogRuntimeRows([], catalog).map((row) => row.version)).toEqual(versions)
+    expect(buildCatalogRuntimeRows(local, catalog).every((row) => row.state === 'installed')).toBe(true)
   })
 
   it('offers a same-version update when the Catalog package SHA changed', () => {

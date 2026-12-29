@@ -610,7 +610,7 @@ fn php_ini_path(paths: &AppPaths, php_version: &PhpVersion) -> PathBuf {
   paths
     .config
     .join("php")
-    .join(php_version.to_string())
+    .join(php_version.series().to_string())
     .join("php.ini")
 }
 
@@ -1563,7 +1563,7 @@ fn install_bundled_demo(source: &Path, paths: &AppPaths) -> anyhow::Result<()> {
     domain: Some("demo.test".to_owned()),
     project_path: project,
     document_root: Some(PathBuf::from("public")),
-    php_version: Some(PhpVersion { major: 8, minor: 2 }),
+    php_version: Some(PhpVersion::new(8, 2)),
     upstream_response_timeout_seconds: None,
   })?;
   repository.insert(&site)?;
@@ -2304,10 +2304,7 @@ mod tests {
     let sites = empty_repository.list().expect("list default demo");
     assert_eq!(sites.len(), 1);
     assert_eq!(sites[0].domain, "demo.test");
-    assert_eq!(
-      sites[0].php_version,
-      Some(PhpVersion { major: 8, minor: 2 })
-    );
+    assert_eq!(sites[0].php_version, Some(PhpVersion::new(8, 2)));
     assert!(empty_paths.root.join("demo/public/index.php").is_file());
     install_bundled_demo(&source, &empty_paths).expect("keep the single default demo");
     assert_eq!(
@@ -2575,7 +2572,7 @@ mod tests {
   fn resolves_managed_php_ini_path() {
     let paths = AppPaths::from_root("/tmp/fabDev");
     assert_eq!(
-      php_ini_path(&paths, &PhpVersion { major: 8, minor: 2 }),
+      php_ini_path(&paths, &PhpVersion::new(8, 2)),
       std::path::PathBuf::from("/tmp/fabDev/config/php/8.2/php.ini")
     );
   }
@@ -2590,7 +2587,7 @@ mod tests {
       .expect("initialize empty bundled PHP configuration");
 
     assert_eq!(
-      std::fs::read_to_string(php_ini_path(&paths, &PhpVersion { major: 7, minor: 4 }))
+      std::fs::read_to_string(php_ini_path(&paths, &PhpVersion::new(7, 4)))
         .expect("read bundled PHP configuration"),
       ""
     );
@@ -2602,7 +2599,7 @@ mod tests {
   fn preserves_an_existing_php_ini_for_a_reinstalled_bundled_runtime() {
     let root = std::env::temp_dir().join(format!("fabdev-preserved-ini-{}", uuid::Uuid::new_v4()));
     let paths = AppPaths::from_root(&root);
-    let path = php_ini_path(&paths, &PhpVersion { major: 8, minor: 2 });
+    let path = php_ini_path(&paths, &PhpVersion::new(8, 2));
     std::fs::create_dir_all(path.parent().expect("php.ini parent"))
       .expect("create PHP configuration directory");
     std::fs::write(&path, "memory_limit = 256M\n").expect("write existing PHP configuration");

@@ -25,7 +25,6 @@ import { useAppStore } from '../stores/fabdev'
 import { useI18n } from '../utils/i18n'
 import type { TranslationKey } from '../utils/locales'
 import { formatPathForDisplay, isWindowsPlatform } from '../utils/path'
-import { installedPhpSeries as listInstalledPhpSeries, phpSeriesFromVersion } from '../utils/runtime'
 import {
   countSiteDiagnosticStatuses,
   formatSiteDiagnosticReport
@@ -45,7 +44,6 @@ const refreshingHome = ref(false)
 const removingSiteId = ref<string | null>(null)
 const switchingSiteId = ref<string | null>(null)
 const securingSiteId = ref<string | null>(null)
-const sharingSiteId = ref<string | null>(null)
 const showAddForm = ref(false)
 const editingSiteId = ref<string | null>(null)
 const siteFormMessage = ref('')
@@ -65,7 +63,6 @@ const form = reactive({
   name: '',
   projectPath: '',
   domain: '',
-  documentRoot: '',
   phpVersion: '',
   upstreamResponseTimeoutSeconds: 120
 })
@@ -83,19 +80,28 @@ const diagnosticCheckKeys: Record<SiteDiagnosticCheckKind, TranslationKey> = {
   mariaDb: 'diagnostics.check.mariaDb'
 }
 
-const installedPhpSeries = computed(() => listInstalledPhpSeries(store.phpRuntimes.installed))
+const installedPhp = computed(() => store.phpRuntimes.installed)
+const sitePhpVersions = computed(() => {
+  const versions = new Map<string, string>()
+  for (const site of store.sites) {
+    if (!site.phpVersion) continue
+    //2026.12.29 by codex, legacy series follow the pool serving this domain, not another pinned Site.
+    const configured = site.phpVersion
+    const runtime = installedPhp.value.find((entry) =>
+      entry.series === configured && entry.sites.includes(site.domain)
+    ) ?? installedPhp.value.find((entry) => entry.series === configured)
+    versions.set(site.id, runtime?.version ?? configured)
+  }
+  return versions
+})
 const homeSiteIds = computed(() => new Set(store.siteHome?.siteIds ?? []))
 const symbolicLinkSiteIds = computed(() => new Set(store.siteHome?.symbolicLinkSiteIds ?? []))
-const sharedSiteIds = computed(() => new Set(
-  store.lanShare?.sites.map((shared) => shared.siteId) ?? []
-))
 const siteFilterOptions = computed<Array<{
   value: SiteListFilter
   label: string
   count: number
 }>>(() => [
   { value: 'all', label: t('sites.filterAll'), count: store.sites.length },
-  { value: 'shared', label: t('sites.filterShared'), count: sharedSiteIds.value.size },
   { value: 'home', label: t('sites.filterHome'), count: homeSiteIds.value.size },
   {
     value: 'linked',
@@ -107,8 +113,8 @@ const visibleSites = computed(() => filterAndSortSites(store.sites, {
   query: searchQuery.value,
   filter: siteFilter.value,
   sort: siteSort.value,
-  homeSiteIds: homeSiteIds.value,
-  sharedSiteIds: sharedSiteIds.value
+  phpVersions: sitePhpVersions.value,
+  homeSiteIds: homeSiteIds.value
 }))
 const hasActiveSiteListFilter = computed(() => searchQuery.value.trim() !== '' || siteFilter.value !== 'all')
 const selectableVisibleSites = computed(() =>
@@ -138,21 +144,29 @@ watch([() => store.sites, homeSiteIds], ([sites, currentHomeSiteIds]) => {
   )
 })
 
-function globalPhpSeries() {
-  return phpSeriesFromVersion(store.phpRuntimes.globalVersion)
+function defaultPhpVersion() {
+  return store.phpRuntimes.globalVersion ?? installedPhp.value[0]?.version ?? ''
 }
+
+watch(() => store.status?.phpFpm, async (current, previous) => {
+  if (!previous || !current) return
+  try {
+    await store.loadPhpRuntimes()
+  } catch (error) {
+    message.value = error instanceof Error ? error.message : String(error)
+  }
+})
 
 onMounted(() => {
   void store.loadSiteHome()
     .then((siteHome) => Promise.all([
       Promise.resolve(siteHome),
       store.loadSites(),
-      store.loadPhpRuntimes(),
-      store.loadLanShare()
+      store.loadPhpRuntimes()
     ]))
     .then(([siteHome]) => {
       siteHomePath.value = formatPathForDisplay(siteHome.path, isWindows)
-      const preferred = globalPhpSeries() ?? installedPhpSeries.value[0]
+      const preferred = defaultPhpVersion()
       if (preferred) {
         form.phpVersion = preferred
       }
@@ -168,10 +182,6 @@ function isHomeSite(site: Site) {
 
 function isSymbolicLinkSite(site: Site) {
   return symbolicLinkSiteIds.value.has(site.id)
-}
-
-function isLanShared(site: Site) {
-  return store.lanShare?.sites.some((shared) => shared.siteId === site.id) ?? false
 }
 
 function isSiteSelectable(site: Site) {
@@ -216,8 +226,7 @@ function resetSiteForm() {
   form.name = ''
   form.projectPath = ''
   form.domain = ''
-  form.documentRoot = ''
-  form.phpVersion = globalPhpSeries() ?? installedPhpSeries.value[0] ?? ''
+  form.phpVersion = defaultPhpVersion()
   form.upstreamResponseTimeoutSeconds = 120
 }
 
@@ -226,7 +235,6 @@ function siteFormState() {
     name: form.name,
     projectPath: form.projectPath,
     domain: form.domain,
-    documentRoot: form.documentRoot,
     phpVersion: form.phpVersion,
     upstreamResponseTimeoutSeconds: form.upstreamResponseTimeoutSeconds
   })
@@ -271,7 +279,6 @@ function editSite(site: Site) {
   form.name = site.name
   form.projectPath = formatPathForDisplay(site.projectPath, isWindows)
   form.domain = site.domain
-  form.documentRoot = formatPathForDisplay(site.documentRoot, isWindows)
   form.phpVersion = site.phpVersion ?? ''
   form.upstreamResponseTimeoutSeconds = site.upstreamResponseTimeoutSeconds
   initialSiteFormState = siteFormState()
@@ -381,6 +388,7 @@ async function refreshSiteHome() {
     const settings = await store.loadSiteHome()
     siteHomePath.value = formatPathForDisplay(settings.path, isWindows)
     await store.loadSites()
+    await store.loadPhpRuntimes()
     homeMessage.value = t('sites.homeRefreshed')
   } catch (error) {
     homeMessage.value = error instanceof Error ? error.message : String(error)
@@ -396,9 +404,6 @@ async function chooseProject() {
     title: t('sites.chooseProject')
   })
   if (typeof selected === 'string') {
-    if (form.projectPath && form.projectPath !== selected) {
-      form.documentRoot = ''
-    }
     form.projectPath = formatPathForDisplay(selected, isWindows)
     if (!form.domain) {
       form.domain = inferDomain(selected)
@@ -450,7 +455,6 @@ async function importSites() {
         name: site.name,
         domain: site.domain,
         projectPath: site.projectPath,
-        documentRoot: site.documentRoot,
         phpVersion: site.phpVersion,
         upstreamResponseTimeoutSeconds: site.upstreamResponseTimeoutSeconds
       })
@@ -477,7 +481,6 @@ async function submit() {
         name: form.name,
         projectPath: form.projectPath,
         domain: form.domain,
-        documentRoot: form.documentRoot || undefined,
         upstreamResponseTimeoutSeconds: form.upstreamResponseTimeoutSeconds
       })
       message.value = t('sites.updated', { name: updated.name, domain: updated.domain })
@@ -486,7 +489,6 @@ async function submit() {
         name: form.name || undefined,
         projectPath: form.projectPath,
         domain: form.domain || undefined,
-        documentRoot: form.documentRoot || undefined,
         phpVersion: form.phpVersion || null,
         upstreamResponseTimeoutSeconds: form.upstreamResponseTimeoutSeconds
       })
@@ -504,8 +506,7 @@ async function removeSite(site: Site) {
   const approved = await confirm(
     t('sites.removeConfirm', {
       domain: site.domain,
-      projectPath: formatPathForDisplay(site.projectPath, isWindows),
-      documentRoot: formatPathForDisplay(site.documentRoot, isWindows)
+      projectPath: formatPathForDisplay(site.projectPath, isWindows)
     }),
     {
       title: t('sites.removeTitle'),
@@ -579,7 +580,8 @@ async function removeSelectedSites() {
 async function switchSitePhp(site: Site, event: Event) {
   const select = event.target as HTMLSelectElement
   const phpVersion = select.value
-  if (phpVersion === (site.phpVersion ?? '')) {
+  const previous = sitePhpVersions.value.get(site.id) ?? ''
+  if (phpVersion === previous) {
     return
   }
   switchingSiteId.value = site.id
@@ -590,7 +592,7 @@ async function switchSitePhp(site: Site, event: Event) {
       ? t('sites.switched', { domain: site.domain, version: phpVersion })
       : t('sites.switchedNoPhp', { domain: site.domain })
   } catch (error) {
-    select.value = site.phpVersion ?? ''
+    select.value = previous
     message.value = error instanceof Error ? error.message : String(error)
   } finally {
     switchingSiteId.value = null
@@ -618,31 +620,6 @@ async function toggleHttps(site: Site) {
     message.value = error instanceof Error ? error.message : String(error)
   } finally {
     securingSiteId.value = null
-  }
-}
-
-async function toggleLanShare(site: Site) {
-  sharingSiteId.value = site.id
-  message.value = ''
-  try {
-    if (isLanShared(site)) {
-      await store.stopLanShareSite(site.id)
-      message.value = t('sites.lanShareStopped', { domain: site.domain })
-      return
-    }
-    const share = await store.startLanShare(site.id)
-    if (!share) {
-      throw new Error('Agent returned an unexpected response')
-    }
-    message.value = t('sites.lanShareStarted', {
-      domain: site.domain,
-      host: share.host,
-      port: share.port
-    })
-  } catch (error) {
-    message.value = error instanceof Error ? error.message : String(error)
-  } finally {
-    sharingSiteId.value = null
   }
 }
 </script>
@@ -741,7 +718,6 @@ async function toggleLanShare(site: Site) {
             <option value="domainAsc">{{ t('sites.sortDomainAsc') }}</option>
             <option value="domainDesc">{{ t('sites.sortDomainDesc') }}</option>
             <option value="php">{{ t('sites.sortPhp') }}</option>
-            <option value="shared">{{ t('sites.sortShared') }}</option>
           </select>
         </label>
       </div>
@@ -797,10 +773,7 @@ async function toggleLanShare(site: Site) {
         v-for="site in visibleSites"
         :key="site.id"
         class="site-row"
-        :class="{
-          'is-shared': isLanShared(site),
-          selected: isSiteSelected(site.id)
-        }"
+        :class="{ selected: isSiteSelected(site.id) }"
       >
         <label class="site-select" :title="isHomeSite(site) ? t('sites.homeManaged') : undefined">
           <input
@@ -840,28 +813,21 @@ async function toggleLanShare(site: Site) {
               {{ formatPathForDisplay(site.projectPath, isWindows) }}
             </code>
           </div>
-          <div>
-            <small>{{ t('sites.webRootColumn') }}</small>
-            <code :title="formatPathForDisplay(site.documentRoot, isWindows)">
-              {{ formatPathForDisplay(site.documentRoot, isWindows) }}
-            </code>
-          </div>
         </div>
 
         <div class="site-runtime">
-          <small>{{ t('sites.phpRuntime') }}</small>
           <div class="site-runtime-controls">
             <label class="site-php-select">
               <span class="visually-hidden">{{ site.domain }} PHP Runtime</span>
               <select
-                :value="site.phpVersion ?? ''"
+                :value="sitePhpVersions.get(site.id) ?? ''"
                 :disabled="switchingSiteId !== null || removingSiteId !== null || securingSiteId !== null"
                 :aria-label="`${site.domain} PHP Runtime`"
                 @change="switchSitePhp(site, $event)"
               >
                 <option value="">-</option>
-                <option v-for="series in installedPhpSeries" :key="series" :value="series">
-                  PHP {{ series }}
+                <option v-for="{ version } in installedPhp" :key="version" :value="version">
+                  PHP {{ version }}
                 </option>
               </select>
               <svg class="site-php-select-icon" viewBox="0 0 16 16" aria-hidden="true">
@@ -885,18 +851,7 @@ async function toggleLanShare(site: Site) {
               {{ t('sites.symbolicLinkBadge') }}
             </span>
             <span v-if="site.secured" class="state-pill" data-state="running">HTTPS</span>
-            <span class="state-pill" :data-state="isLanShared(site) ? 'running' : undefined">
-              {{ isLanShared(site) ? t('sites.lanShareActive') : t('sites.lanShareInactive') }}
-            </span>
           </div>
-          <small :class="['site-share-address', { 'is-inactive': !isLanShared(site) }]">
-            {{ isLanShared(site) && store.lanShare
-              ? t('sites.lanShareAddress', {
-                  host: store.lanShare.host,
-                  port: store.lanShare.port
-                })
-              : t('sites.lanShareUnavailable') }}
-          </small>
         </div>
 
         <div class="site-actions">
@@ -930,19 +885,6 @@ async function toggleLanShare(site: Site) {
               : site.secured
                 ? t('sites.httpsDisable')
                 : t('sites.httpsEnable') }}
-          </button>
-          <button
-            type="button"
-            :class="isLanShared(site) ? 'share-stop-button' : 'secondary-button'"
-            :disabled="sharingSiteId !== null || removingSiteId !== null || switchingSiteId !== null || securingSiteId !== null"
-            :aria-pressed="isLanShared(site)"
-            @click="toggleLanShare(site)"
-          >
-            {{ sharingSiteId === site.id
-              ? t('sites.lanShareWorking')
-              : isLanShared(site)
-                ? t('sites.lanShareStop')
-                : t('sites.lanShareStart') }}
           </button>
           <button
             v-if="!isHomeSite(site)"
@@ -1015,21 +957,12 @@ async function toggleLanShare(site: Site) {
           autocorrect="off"
         />
       </label>
-      <label>
-        {{ t('sites.webRoot') }}
-        <input
-          v-model="form.documentRoot"
-          placeholder="public"
-          autocapitalize="none"
-          autocorrect="off"
-        />
-      </label>
       <label v-if="editingSiteId === null">
         {{ t('sites.phpRuntime') }}
         <select v-model="form.phpVersion">
           <option value="">-</option>
-          <option v-for="series in installedPhpSeries" :key="series" :value="series">
-            PHP {{ series }}{{ series === globalPhpSeries() ? t('sites.globalSuffix') : '' }}
+          <option v-for="{ version } in installedPhp" :key="version" :value="version">
+            PHP {{ version }}{{ version === store.phpRuntimes.globalVersion ? t('sites.globalSuffix') : '' }}
           </option>
         </select>
       </label>

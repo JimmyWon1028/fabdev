@@ -202,7 +202,7 @@ mod tests {
       domain: "erp-demo.test".to_owned(),
       project_path: "/tmp/ERP Demo".into(),
       document_root: "/tmp/ERP Demo/public".into(),
-      php_version: Some(PhpVersion { major: 8, minor: 2 }),
+      php_version: Some(PhpVersion::new(8, 2)),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 120,

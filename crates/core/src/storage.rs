@@ -68,6 +68,15 @@ impl SiteRepository {
       );
       ",
     )?;
+    //2026.12.29 by codex, keep the series readable by older releases that share this database.
+    if !self
+      .connection
+      .column_exists(None, "sites", "php_runtime")?
+    {
+      self
+        .connection
+        .execute("ALTER TABLE sites ADD COLUMN php_runtime TEXT", [])?;
+    }
     let has_source = {
       let mut statement = self.connection.prepare("PRAGMA table_info(sites)")?;
       let columns = statement.query_map([], |row| row.get::<_, String>(1))?;
@@ -134,8 +143,8 @@ impl SiteRepository {
     self.connection.execute(
       "INSERT INTO sites
          (id, name, domain, project_path, document_root, php_version, enabled, secured,
-          upstream_response_timeout_seconds, source)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+          upstream_response_timeout_seconds, source, php_runtime)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
       params![
         site.id.to_string(),
         site.name,
@@ -147,6 +156,7 @@ impl SiteRepository {
         site.secured,
         site.upstream_response_timeout_seconds,
         source,
+        pinned_php_runtime(site.php_version.as_ref()),
       ],
     )?;
     Ok(())
@@ -154,7 +164,9 @@ impl SiteRepository {
 
   pub fn list(&self) -> Result<Vec<Site>, StorageError> {
     let mut statement = self.connection.prepare(
-      "SELECT id, name, domain, project_path, document_root, php_version, enabled, secured,
+      "SELECT id, name, domain, project_path, document_root,
+              CASE WHEN php_runtime LIKE php_version || '.%' THEN php_runtime ELSE php_version END,
+              enabled, secured,
               upstream_response_timeout_seconds
        FROM sites ORDER BY name COLLATE NOCASE",
     )?;
@@ -202,7 +214,9 @@ impl SiteRepository {
 
   pub fn list_home_sites(&self) -> Result<Vec<Site>, StorageError> {
     let mut statement = self.connection.prepare(
-      "SELECT id, name, domain, project_path, document_root, php_version, enabled, secured,
+      "SELECT id, name, domain, project_path, document_root,
+              CASE WHEN php_runtime LIKE php_version || '.%' THEN php_runtime ELSE php_version END,
+              enabled, secured,
               upstream_response_timeout_seconds
        FROM sites WHERE source = ?1 ORDER BY name COLLATE NOCASE",
     )?;
@@ -255,8 +269,8 @@ impl SiteRepository {
       transaction.execute(
         "INSERT INTO sites
            (id, name, domain, project_path, document_root, php_version, enabled, secured,
-            upstream_response_timeout_seconds, source)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            upstream_response_timeout_seconds, source, php_runtime)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
           site.id.to_string(),
           site.name,
@@ -268,6 +282,7 @@ impl SiteRepository {
           site.secured,
           site.upstream_response_timeout_seconds,
           HOME_SITE_SOURCE,
+          pinned_php_runtime(site.php_version.as_ref()),
         ],
       )?;
     }
@@ -442,8 +457,12 @@ impl SiteRepository {
     let mut updated = previous.clone();
     updated.php_version = php_version.cloned();
     self.connection.execute(
-      "UPDATE sites SET php_version = ?1 WHERE id = ?2",
-      params![serialize_php_version(php_version), id.to_string()],
+      "UPDATE sites SET php_version = ?1, php_runtime = ?3 WHERE id = ?2",
+      params![
+        serialize_php_version(php_version),
+        id.to_string(),
+        pinned_php_runtime(php_version)
+      ],
     )?;
     Ok(Some((previous, updated)))
   }
@@ -466,9 +485,15 @@ impl SiteRepository {
   }
 }
 
+fn pinned_php_runtime(version: Option<&PhpVersion>) -> Option<String> {
+  version
+    .filter(|v| v.patch.is_some())
+    .map(ToString::to_string)
+}
+
 fn serialize_php_version(php_version: Option<&PhpVersion>) -> String {
   php_version
-    .map(ToString::to_string)
+    .map(|version| version.series().to_string())
     .unwrap_or_else(|| NO_PHP_VERSION.to_owned())
 }
 
@@ -516,7 +541,21 @@ mod tests {
       upstream_response_timeout_seconds: 120,
     };
     repository.insert(&site).expect("insert site");
-    assert_eq!(repository.list().expect("list sites"), vec![site]);
+    assert_eq!(repository.list().expect("list sites"), vec![site.clone()]);
+    let pinned = "8.2.35".parse().unwrap();
+    repository
+      .update_php_version(&site.id, Some(&pinned))
+      .unwrap();
+    assert_eq!(repository.list().unwrap()[0].php_version, Some(pinned));
+    let series: String = repository
+      .connection
+      .query_row("SELECT php_version FROM sites", [], |row| row.get(0))
+      .unwrap();
+    assert_eq!(series, "8.2");
+    repository
+      .update_php_version(&site.id, site.php_version.as_ref())
+      .unwrap();
+    assert_eq!(repository.list().unwrap(), vec![site]);
   }
 
   #[test]
@@ -780,7 +819,7 @@ mod tests {
       domain: "site1.test".to_owned(),
       project_path: "/tmp/Sites/site1".into(),
       document_root: "/tmp/Sites/site1/public".into(),
-      php_version: Some("8.2".parse().expect("parse PHP")),
+      php_version: Some("8.2.35".parse().expect("parse PHP")),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 120,

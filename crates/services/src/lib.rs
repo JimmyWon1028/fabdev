@@ -33,6 +33,8 @@ const PHP_74_INI_TEMPLATE: &str = include_str!("../../../resources/php/php-7.4.i
 const PHP_82_INI_TEMPLATE: &str = include_str!("../../../resources/php/php-8.2.ini");
 const PHP_85_INI_TEMPLATE: &str = include_str!("../../../resources/php/php-8.5.ini");
 const PHP_WINDOWS_INI_TEMPLATE: &str = include_str!("../../../resources/php/php-windows.ini");
+const PHP_WINDOWS_85_INI_TEMPLATE: &str =
+  include_str!("../../../resources/php/php-windows-8.5.ini");
 const PHP_FPM_TEMPLATE: &str = include_str!("../../../resources/php/php-fpm.conf");
 const PHP_POOL_TEMPLATE: &str = include_str!("../../../resources/php/www.conf");
 const MARIADB_CONFIG_TEMPLATE: &str = include_str!("../../../resources/mariadb/my.cnf");
@@ -86,13 +88,31 @@ impl RuntimePaths {
   }
 
   pub fn resolve_php(&self, version: &PhpVersion) -> Result<PathBuf> {
+    self
+      .find_php(version)?
+      .with_context(|| format!("PHP {version} Runtime is not installed"))
+  }
+
+  fn find_php(&self, version: &PhpVersion) -> Result<Option<PathBuf>> {
+    if version.patch.is_some() {
+      let name = version.to_string();
+      let path = if self.php.ends_with(&name) {
+        self.php.clone()
+      } else {
+        self.php.join(name)
+      };
+      return Ok(php_server_binary(&path).is_file().then_some(path));
+    }
     if php_server_binary(&self.php).is_file() {
-      return Ok(self.php.clone());
+      return Ok(Some(self.php.clone()));
     }
 
     let prefix = format!("{version}.");
-    let entries = std::fs::read_dir(&self.php)
-      .with_context(|| format!("PHP {version} Runtime is not installed"))?;
+    let entries = match std::fs::read_dir(&self.php) {
+      Ok(entries) => entries,
+      Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+      Err(error) => return Err(error.into()),
+    };
     let mut candidates = entries
       .filter_map(|entry| entry.ok())
       .filter_map(|entry| {
@@ -103,10 +123,7 @@ impl RuntimePaths {
       })
       .collect::<Vec<_>>();
     candidates.sort_by_key(|(patch, _)| *patch);
-    candidates
-      .pop()
-      .map(|(_, path)| path)
-      .with_context(|| format!("PHP {version} Runtime is not installed"))
+    Ok(candidates.pop().map(|(_, path)| path))
   }
 
   pub fn has_any_php(&self) -> bool {
@@ -136,7 +153,7 @@ impl RuntimePaths {
             if parts.next().is_some() || major < 7 || !php_server_binary(&entry.path()).is_file() {
               return None;
             }
-            Some(PhpVersion { major, minor })
+            Some(PhpVersion::new(major, minor))
           })
           .collect()
       })
@@ -204,6 +221,11 @@ pub struct GeneratedMariaDbConfig {
   pub socket: PathBuf,
 }
 
+struct PhpProcess {
+  child: Child,
+  runtime: PathBuf,
+}
+
 pub struct ServiceSupervisor {
   paths: AppPaths,
   runtimes: RuntimePaths,
@@ -211,7 +233,7 @@ pub struct ServiceSupervisor {
   ingress_ports: Option<ServicePorts>,
   dnsmasq: Option<Child>,
   nginx: Option<Child>,
-  php_fpm: HashMap<PhpVersion, Child>,
+  php_fpm: HashMap<PhpVersion, PhpProcess>,
   expected_php_versions: BTreeSet<PhpVersion>,
   mariadb: Option<Child>,
   recovered_mariadb_pid: Option<u32>,
@@ -238,6 +260,35 @@ impl ServiceSupervisor {
       recovered_mariadb_pid,
       last_log_rotation_check: None,
     }
+  }
+
+  //2026.12.29 by codex, a live pool can still use the previous patch after an install.
+  pub fn php_runtime_usage(&mut self, sites: &[Site]) -> Result<HashMap<PathBuf, Vec<String>>> {
+    let mut by_version = BTreeMap::<_, Vec<String>>::new();
+    for site in sites {
+      if let Some(version) = &site.php_version {
+        by_version
+          .entry(version.clone())
+          .or_default()
+          .push(site.domain.clone());
+      }
+    }
+    let mut usage = HashMap::<_, Vec<String>>::new();
+    for (version, process) in &mut self.php_fpm {
+      if process.child.try_wait()?.is_none() {
+        let domains = by_version.remove(version).unwrap_or_default();
+        usage
+          .entry(process.runtime.clone())
+          .or_default()
+          .extend(domains);
+      }
+    }
+    for (version, domains) in by_version {
+      if let Some(runtime) = self.runtimes.find_php(&version)? {
+        usage.entry(runtime).or_default().extend(domains);
+      }
+    }
+    Ok(usage)
   }
 
   pub fn set_mariadb_runtime(&mut self, runtime: PathBuf) {
@@ -477,10 +528,13 @@ impl ServiceSupervisor {
           Some(format!("PHP {version} · service stopped")),
         ),
         Ok(_) => {
-          let endpoint = php_fastcgi_endpoint(&self.paths, version);
+          let ready = match php_fastcgi_endpoint(&self.paths, version) {
+            Ok(endpoint) => fastcgi_endpoint_ready(&endpoint).await,
+            Err(_) => false,
+          };
           site_diagnostic_check(
             SiteDiagnosticCheckKind::Php,
-            if fastcgi_endpoint_ready(&endpoint).await {
+            if ready {
               SiteDiagnosticStatus::Passed
             } else {
               SiteDiagnosticStatus::Failed
@@ -976,7 +1030,7 @@ impl ServiceSupervisor {
       .chain(self.expected_php_versions.iter().cloned())
       .collect::<BTreeSet<_>>();
     for version in &php_versions {
-      let mut child = self.php_fpm.remove(version);
+      let mut child = self.php_fpm.remove(version).map(|process| process.child);
       collect_stop_error(
         &mut errors,
         &format!("PHP {version} child process"),
@@ -1557,10 +1611,20 @@ impl ServiceSupervisor {
     Ok(())
   }
 
+  fn editable_php_ini(&self, version: &PhpVersion) -> Result<PathBuf> {
+    let managed = managed_php_ini_path(&self.paths, version);
+    match generate_php_config(&self.paths, &self.runtimes, version) {
+      Ok(_) => Ok(managed),
+      //2026.12.29 by codex, A missing custom CA must not lock the user out of the INI editor.
+      #[cfg(windows)]
+      Err(error) if error.is::<fabdev_platform::php_trust::TrustError>() => Ok(managed),
+      Err(error) => Err(error),
+    }
+  }
+
   pub fn read_php_ini(&self, version: &PhpVersion) -> Result<String> {
-    let config = generate_php_config(&self.paths, &self.runtimes, version)?;
-    std::fs::read_to_string(managed_php_ini_path(&self.paths, version))
-      .with_context(|| format!("unable to read PHP {} configuration", config.version))
+    std::fs::read_to_string(self.editable_php_ini(version)?)
+      .with_context(|| format!("unable to read PHP {version} configuration"))
   }
 
   #[cfg(unix)]
@@ -1673,21 +1737,28 @@ impl ServiceSupervisor {
     )
   }
 
+  fn active_php_series(&self, version: &PhpVersion) -> BTreeSet<PhpVersion> {
+    self
+      .expected_php_versions
+      .iter()
+      .filter(|active| active.series() == version.series())
+      .cloned()
+      .collect()
+  }
+
   pub async fn save_php_ini(&mut self, version: &PhpVersion, contents: &str) -> Result<()> {
     validate_php_ini_contents(contents)?;
-    generate_php_config(&self.paths, &self.runtimes, version)?;
-    let managed_path = managed_php_ini_path(&self.paths, version);
+    let managed_path = self.editable_php_ini(version)?;
     let previous = std::fs::read(&managed_path)?;
-    let should_restart = self.expected_php_versions.contains(version);
+    let active = self.active_php_series(version);
     let mut restart_attempted = false;
     let apply_result = async {
       std::fs::write(&managed_path, contents)?;
       let config = generate_php_config(&self.paths, &self.runtimes, version)?;
       validate_php_config(&config).context("invalid php.ini")?;
-      if should_restart {
+      if !active.is_empty() {
         restart_attempted = true;
-        self.stop_php_version(version).await?;
-        self.ensure_php_version_running(&config).await?;
+        self.restart_php_versions(&active).await?;
       }
       Ok::<(), anyhow::Error>(())
     }
@@ -1697,10 +1768,9 @@ impl ServiceSupervisor {
       //2026.10.04 modify by codex, reason: restore both config copies after any failed apply stage and retain recovery errors.
       let restore_result = async {
         std::fs::write(&managed_path, &previous)?;
-        let restored_config = generate_php_config(&self.paths, &self.runtimes, version)?;
+        generate_php_config(&self.paths, &self.runtimes, version)?;
         if restart_attempted {
-          self.stop_php_version(version).await?;
-          self.ensure_php_version_running(&restored_config).await?;
+          self.restart_php_versions(&active).await?;
         }
         Ok::<(), anyhow::Error>(())
       }
@@ -1734,16 +1804,15 @@ impl ServiceSupervisor {
         })
       }
     };
-    let should_restart = self.expected_php_versions.contains(version);
+    let active = self.active_php_series(version);
     let mut restart_attempted = false;
     let apply_result = async {
       save_php_fpm_request_timeout(&self.paths, version, request_terminate_timeout_seconds)?;
       let config = generate_php_config(&self.paths, &self.runtimes, version)?;
       validate_php_config(&config)?;
-      if should_restart {
+      if !active.is_empty() {
         restart_attempted = true;
-        self.stop_php_version(version).await?;
-        self.ensure_php_version_running(&config).await?;
+        self.restart_php_versions(&active).await?;
       }
       Ok::<(), anyhow::Error>(())
     }
@@ -1752,10 +1821,9 @@ impl ServiceSupervisor {
       //2026.10.04 modify by codex, reason: retain the original running state after a failed restart and report recovery failures.
       let restore_result = async {
         restore_optional_file(&settings_path, previous.as_deref())?;
-        let restored_config = generate_php_config(&self.paths, &self.runtimes, version)?;
+        generate_php_config(&self.paths, &self.runtimes, version)?;
         if restart_attempted {
-          self.stop_php_version(version).await?;
-          self.ensure_php_version_running(&restored_config).await?;
+          self.restart_php_versions(&active).await?;
         }
         Ok::<(), anyhow::Error>(())
       }
@@ -1788,25 +1856,11 @@ impl ServiceSupervisor {
     let settings_path = windows_php_fastcgi_settings_path(&self.paths, version);
     let previous = std::fs::read(&settings_path).ok();
     save_windows_php_fastcgi_settings(&self.paths, version, workers)?;
-    let config = match generate_php_config(&self.paths, &self.runtimes, version) {
-      Ok(config) => config,
-      Err(error) => {
-        restore_optional_file(&settings_path, previous.as_deref())?;
-        return Err(error.context("unable to apply PHP FastCGI worker count"));
-      }
-    };
-
-    if self.expected_php_versions.contains(version) {
-      if let Err(error) = self.stop_php_version(version).await {
-        restore_optional_file(&settings_path, previous.as_deref())?;
-        return Err(error.context("unable to stop PHP FastCGI before applying worker count"));
-      }
-      if let Err(error) = self.ensure_php_version_running(&config).await {
-        restore_optional_file(&settings_path, previous.as_deref())?;
-        let restored_config = generate_php_config(&self.paths, &self.runtimes, version)?;
-        let _ = self.ensure_php_version_running(&restored_config).await;
-        return Err(error.context("unable to restart PHP FastCGI with updated worker count"));
-      }
+    let active = self.active_php_series(version);
+    if let Err(error) = self.restart_php_versions(&active).await {
+      restore_optional_file(&settings_path, previous.as_deref())?;
+      self.restart_php_versions(&active).await?;
+      return Err(error.context("unable to restart PHP FastCGI with updated worker count"));
     }
     Ok(())
   }
@@ -1829,7 +1883,7 @@ impl ServiceSupervisor {
 
   async fn ensure_php_version_running(&mut self, config: &GeneratedPhpConfig) -> Result<bool> {
     if let Some(process) = self.php_fpm.get_mut(&config.version) {
-      if process.try_wait()?.is_none() {
+      if process.child.try_wait()?.is_none() {
         self.expected_php_versions.insert(config.version.clone());
         return Ok(false);
       }
@@ -1850,7 +1904,7 @@ impl ServiceSupervisor {
   }
 
   async fn stop_php_version(&mut self, version: &PhpVersion) -> Result<()> {
-    let mut child = self.php_fpm.remove(version);
+    let mut child = self.php_fpm.remove(version).map(|process| process.child);
     stop_child(&mut child).await?;
     self.expected_php_versions.remove(version);
     let php_service = php_service_path(&self.paths, version);
@@ -2753,7 +2807,11 @@ fn generate_php_config(
   let initialize_managed_php_ini =
     !managed_php_ini.exists() || std::fs::read_to_string(&managed_php_ini)?.trim().is_empty();
   if initialize_managed_php_ini {
-    std::fs::write(&managed_php_ini, render_php(php_ini_template(version)))?;
+    if version.patch.is_some() {
+      generate_php_config(paths, runtimes, &version.series())?;
+    } else {
+      std::fs::write(&managed_php_ini, render_php(php_ini_template(version)))?;
+    }
   }
   let original_managed_php_ini_contents = std::fs::read_to_string(&managed_php_ini)?;
   let managed_php_ini_contents = migrate_managed_php_ini_paths(
@@ -2764,11 +2822,20 @@ fn generate_php_config(
     &php_service,
     &php_extension_api,
   );
-  if managed_php_ini_contents != original_managed_php_ini_contents {
+  //2026.12.29 by codex, pinned pools relocate their own paths without rewriting the shared series INI.
+  if version.patch.is_none() && managed_php_ini_contents != original_managed_php_ini_contents {
     std::fs::write(&managed_php_ini, &managed_php_ini_contents)?;
   }
   let service_php_ini_contents =
     effective_php_ini_contents(&managed_php_ini_contents, cfg!(windows), &render_php);
+  #[cfg(windows)]
+  let service_php_ini_contents = fabdev_platform::php_trust::configure(
+    &service_php_ini_contents,
+    &php_service,
+    &paths.config.join("tls"),
+    tls::CA_COMMON_NAME,
+  )
+  .map_err(fabdev_platform::php_trust::TrustError)?;
   std::fs::write(&php_ini, service_php_ini_contents)?;
   #[cfg(unix)]
   {
@@ -2790,17 +2857,26 @@ fn generate_php_config(
     php_fpm,
     php_ini,
     php_socket: php_service.join("php-fpm.sock"),
-    fastcgi_endpoint: php_fastcgi_endpoint(paths, version),
+    fastcgi_endpoint: php_fastcgi_endpoint(paths, version)?,
     #[cfg(any(windows, test))]
     windows_fastcgi_workers: load_windows_php_fastcgi_workers(paths, version)?,
   })
 }
 
 fn php_ini_template(version: &PhpVersion) -> &'static str {
-  if cfg!(windows) {
-    return PHP_WINDOWS_INI_TEMPLATE;
+  php_ini_template_for_platform(version, cfg!(windows))
+}
+
+fn php_ini_template_for_platform(version: &PhpVersion, windows: bool) -> &'static str {
+  if windows {
+    //2026.10.25 by codex, PHP 8.5 includes OPcache in the Windows executable.
+    return if version.major == 8 && version.minor == 5 {
+      PHP_WINDOWS_85_INI_TEMPLATE
+    } else {
+      PHP_WINDOWS_INI_TEMPLATE
+    };
   }
-  match version.to_string().as_str() {
+  match version.series().to_string().as_str() {
     "7.4" => PHP_74_INI_TEMPLATE,
     "8.2" => PHP_82_INI_TEMPLATE,
     "8.4" => PHP_82_INI_TEMPLATE,
@@ -2984,7 +3060,7 @@ fn ensure_default_php_ini_template(paths: &AppPaths, runtimes: &RuntimePaths) ->
     std::fs::create_dir_all(parent)?;
   }
 
-  let version = PhpVersion { major: 8, minor: 2 };
+  let version = PhpVersion::new(8, 2);
   let current = managed_php_ini_path(paths, &version);
   let template = match (
     std::fs::read_to_string(&current),
@@ -3050,7 +3126,7 @@ fn managed_php_ini_path(paths: &AppPaths, version: &PhpVersion) -> PathBuf {
   paths
     .config
     .join("php")
-    .join(version.to_string())
+    .join(version.series().to_string())
     .join("php.ini")
 }
 
@@ -3059,7 +3135,7 @@ fn php_fpm_settings_path(paths: &AppPaths, version: &PhpVersion) -> PathBuf {
   paths
     .config
     .join("php")
-    .join(version.to_string())
+    .join(version.series().to_string())
     .join("fpm.json")
 }
 
@@ -3113,7 +3189,7 @@ fn windows_php_fastcgi_settings_path(paths: &AppPaths, version: &PhpVersion) -> 
   paths
     .config
     .join("php")
-    .join(version.to_string())
+    .join(version.series().to_string())
     .join("fastcgi.json")
 }
 
@@ -3187,16 +3263,47 @@ fn php_socket_path(paths: &AppPaths, version: &PhpVersion) -> PathBuf {
   php_service_path(paths, version).join("php-fpm.sock")
 }
 
-fn php_fastcgi_endpoint(paths: &AppPaths, version: &PhpVersion) -> FastCgiEndpoint {
+#[cfg(any(windows, test))]
+fn windows_php_port(paths: &AppPaths, version: &PhpVersion) -> Result<u16> {
+  if version.patch.is_none() {
+    return Ok(19_000 + u16::from(version.major) * 10 + u16::from(version.minor));
+  }
+  //2026.12.29 by codex, keep a distinct loopback endpoint for each pinned CGI pool across reloads.
+  let service = php_service_path(paths, version);
+  let file = service.join("fastcgi.port");
+  if file.exists() {
+    let port: u16 = std::fs::read_to_string(&file)?.trim().parse()?;
+    if port < 22_000 {
+      bail!("invalid PHP {version} FastCGI port");
+    }
+    return Ok(port);
+  }
+  std::fs::create_dir_all(&service)?;
+  let mut used = BTreeSet::<u16>::new();
+  for entry in std::fs::read_dir(paths.services.join("php"))? {
+    let other = entry?.path().join("fastcgi.port");
+    if other.is_file() {
+      used.insert(std::fs::read_to_string(other)?.trim().parse()?);
+    }
+  }
+  let port = (22_000..=u16::MAX)
+    .find(|port| !used.contains(port) && TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok())
+    .context("no free PHP FastCGI port")?;
+  std::fs::write(file, port.to_string())?;
+  Ok(port)
+}
+
+fn php_fastcgi_endpoint(paths: &AppPaths, version: &PhpVersion) -> Result<FastCgiEndpoint> {
   #[cfg(unix)]
   {
-    FastCgiEndpoint::UnixSocket(php_socket_path(paths, version))
+    Ok(FastCgiEndpoint::UnixSocket(php_socket_path(paths, version)))
   }
   #[cfg(windows)]
   {
-    let _ = paths;
-    let port = 19_000 + u16::from(version.major) * 10 + u16::from(version.minor);
-    FastCgiEndpoint::Tcp(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into())
+    let port = windows_php_port(paths, version)?;
+    Ok(FastCgiEndpoint::Tcp(
+      SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into(),
+    ))
   }
 }
 
@@ -3224,7 +3331,8 @@ fn render_site_config(
     fastcgi_endpoint: site
       .php_version
       .as_ref()
-      .map(|version| php_fastcgi_endpoint(paths, version)),
+      .map(|version| php_fastcgi_endpoint(paths, version))
+      .transpose()?,
     listen_port: ports.http,
     https_listen_port: ports.https,
     tls,
@@ -3443,12 +3551,20 @@ fn spawn_service(
     .with_context(|| format!("unable to start {}", executable.as_ref().display()))
 }
 
-fn spawn_php_fpm(config: &GeneratedPhpConfig, logs: &Path) -> Result<Child> {
+fn spawn_php_fpm(config: &GeneratedPhpConfig, logs: &Path) -> Result<PhpProcess> {
+  Ok(PhpProcess {
+    child: spawn_php_child(config, logs)?,
+    runtime: config.runtime.clone(),
+  })
+}
+
+fn spawn_php_child(config: &GeneratedPhpConfig, logs: &Path) -> Result<Child> {
   #[cfg(windows)]
   {
     let FastCgiEndpoint::Tcp(address) = &config.fastcgi_endpoint else {
       bail!("Windows PHP CGI requires a TCP FastCGI endpoint");
     };
+    TcpListener::bind(address).context("PHP FastCGI endpoint is already in use")?;
     let stdout = File::create(logs.join(format!("php-cgi-{}-process.log", config.version)))?;
     let stderr = stdout.try_clone()?;
     let mut command = background_command(php_server_binary(&config.runtime).as_os_str());
@@ -4819,7 +4935,7 @@ fn parse_php_fpm_status_response(response: &str, version: &PhpVersion) -> Result
 }
 
 fn php_fpm_state(
-  processes: &mut HashMap<PhpVersion, Child>,
+  processes: &mut HashMap<PhpVersion, PhpProcess>,
   expected_versions: &BTreeSet<PhpVersion>,
   runtimes: &RuntimePaths,
 ) -> ServiceState {
@@ -4834,7 +4950,7 @@ fn php_fpm_state(
   let mut failed_versions = Vec::new();
   for version in expected_versions {
     match processes.get_mut(version) {
-      Some(process) => match process.try_wait() {
+      Some(process) => match process.child.try_wait() {
         Ok(None) => {}
         Ok(Some(_)) | Err(_) => failed_versions.push(version.clone()),
       },
@@ -5054,7 +5170,7 @@ mod tests {
     std::fs::write(&executable, script).expect("write PHP validator fixture");
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
       .expect("make PHP validator executable");
-    let version = PhpVersion { major: 8, minor: 2 };
+    let version = PhpVersion::new(8, 2);
     generate_php_config(&paths, &runtimes, &version).expect("initialize PHP settings");
     std::fs::write(
       managed_php_ini_path(&paths, &version),
@@ -5472,8 +5588,19 @@ mod tests {
     let php_pid = php.id().expect("PHP fixture PID");
     std::fs::write(service.join("php-fpm.pid"), php_pid.to_string()).unwrap();
     std::fs::write(service.join("php-fpm.sock"), "stale fixture").unwrap();
+    let runtime = add_php_runtime(&runtimes.php, "8.2.33");
+    let newer = add_php_runtime(&runtimes.php, "8.2.37");
     let mut supervisor = ServiceSupervisor::new(paths, runtimes, ServicePorts::system());
-    supervisor.php_fpm.insert(version.clone(), php);
+    supervisor.php_fpm.insert(
+      version.clone(),
+      PhpProcess {
+        child: php,
+        runtime: runtime.clone(),
+      },
+    );
+    let usage = supervisor.php_runtime_usage(&[]).unwrap();
+    assert!(usage.contains_key(&runtime));
+    assert!(!usage.contains_key(&newer));
     supervisor.expected_php_versions.insert(version.clone());
 
     supervisor
@@ -5483,6 +5610,7 @@ mod tests {
 
     assert!(!supervisor.php_fpm.contains_key(&version));
     assert!(!supervisor.expected_php_versions.contains(&version));
+    assert!(supervisor.php_runtime_usage(&[]).unwrap().is_empty());
     assert!(!process_running(php_pid));
     assert!(!service.join("php-fpm.pid").exists());
     assert!(!service.join("php-fpm.sock").exists());
@@ -6846,7 +6974,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       domain: "erp-demo.test".to_owned(),
       project_path: root.join("project"),
       document_root: project.clone(),
-      php_version: Some(PhpVersion { major: 7, minor: 4 }),
+      php_version: Some(PhpVersion::new(7, 4)),
       enabled: true,
       secured: true,
       upstream_response_timeout_seconds: 180,
@@ -6857,7 +6985,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       domain: "crm-demo.test".to_owned(),
       project_path: root.join("project"),
       document_root: project,
-      php_version: Some(PhpVersion { major: 8, minor: 2 }),
+      php_version: Some(PhpVersion::new(8, 2)),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 120,
@@ -7106,9 +7234,12 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       php: root.join("runtimes/php"),
       mariadb: root.join("runtimes/mariadb"),
     };
-    add_php_runtime(&runtimes.php, "8.2.33");
+    add_php_runtime(&runtimes.php, "8.2.34");
+    let unused_patch = add_php_runtime(&runtimes.php, "8.2.33");
+    add_php_runtime(&runtimes.php, "8.2.35");
     add_php_runtime(&runtimes.php, "8.4.24");
-    for version in ["8.2", "8.4"] {
+    generate_php_config(&paths, &runtimes, &"8.2.34".parse().unwrap()).unwrap();
+    for version in ["8.2", "8.2.34", "8.4"] {
       generate_php_config(
         &paths,
         &runtimes,
@@ -7141,7 +7272,8 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       .await
       .expect("refresh every installed PHP config");
 
-    for version in ["8.2", "8.4"] {
+    generate_php_config(&paths, &runtimes, &"8.2.34".parse().unwrap()).unwrap();
+    for version in ["8.2", "8.2.34", "8.4"] {
       let php_pool = std::fs::read_to_string(
         paths
           .services
@@ -7157,13 +7289,19 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
         managed_socket.display()
       )));
     }
+    std::fs::remove_dir_all(unused_patch).expect("remove unused PHP patch");
+    assert_eq!(
+      runtimes.resolve_php(&"8.2".parse().unwrap()).unwrap(),
+      runtimes.php.join("8.2.35")
+    );
     drop(managed_listener);
     std::fs::remove_file(&managed_socket).expect("remove stopped Managed Socket");
     supervisor
       .refresh_php_mariadb_connection()
       .await
       .expect("restore System Socket after Managed MariaDB stops for rollback");
-    for version in ["8.2", "8.4"] {
+    generate_php_config(&paths, &runtimes, &"8.2.34".parse().unwrap()).unwrap();
+    for version in ["8.2", "8.2.34", "8.4"] {
       let php_pool = std::fs::read_to_string(
         paths
           .services
@@ -7590,7 +7728,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       domain: "site-one.test".to_owned(),
       project_path: project.clone(),
       document_root: project,
-      php_version: Some(PhpVersion { major: 8, minor: 2 }),
+      php_version: Some(PhpVersion::new(8, 2)),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 180,
@@ -7631,11 +7769,12 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       .add_site_config(&site)
       .await
       .expect("regenerate Site config");
-    assert_eq!(
-      std::fs::read_to_string(paths.services.join("php/8.2/php.ini"))
-        .expect("read service php.ini"),
-      "[PHP]\nmemory_limit = 256M\n"
-    );
+    let service = std::fs::read_to_string(paths.services.join("php/8.2/php.ini"))
+      .expect("read service php.ini");
+    #[cfg(unix)]
+    assert_eq!(service, "[PHP]\nmemory_limit = 256M\n");
+    #[cfg(windows)]
+    assert!(service.starts_with("[PHP]\nmemory_limit = 256M\n"));
     std::fs::remove_dir_all(root).expect("remove fixture");
   }
 
@@ -7710,13 +7849,13 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       domain: "site-one.test".to_owned(),
       project_path: project.clone(),
       document_root: project,
-      php_version: Some(PhpVersion { major: 8, minor: 2 }),
+      php_version: Some(PhpVersion::new(8, 2)),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 120,
     };
     let mut updated = previous.clone();
-    updated.php_version = Some(PhpVersion { major: 7, minor: 4 });
+    updated.php_version = Some(PhpVersion::new(7, 4));
     let runtimes = RuntimePaths {
       dnsmasq: root.join("runtimes/dnsmasq"),
       nginx: root.join("runtimes/nginx"),
@@ -7772,7 +7911,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       domain: "static.test".to_owned(),
       project_path: project.clone(),
       document_root: project,
-      php_version: Some(PhpVersion { major: 8, minor: 2 }),
+      php_version: Some(PhpVersion::new(8, 2)),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 120,
@@ -7888,7 +8027,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       domain: "erp-demo.test".to_owned(),
       project_path: project.clone(),
       document_root: project.clone(),
-      php_version: Some(PhpVersion { major: 8, minor: 2 }),
+      php_version: Some(PhpVersion::new(8, 2)),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 120,
@@ -7925,6 +8064,23 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
   }
 
   #[test]
+  fn pinned_php_pools_use_distinct_stable_windows_ports() {
+    let root = std::env::temp_dir().join(format!("fd-ports-{}", Uuid::new_v4()));
+    let paths = AppPaths::from_root(&root);
+    let first = "8.2.33".parse().unwrap();
+    let second = "8.2.35".parse().unwrap();
+    let a = windows_php_port(&paths, &first).unwrap();
+    let b = windows_php_port(&paths, &second).unwrap();
+    assert_ne!(a, b);
+    assert_eq!(windows_php_port(&paths, &first).unwrap(), a);
+    assert_eq!(
+      windows_php_port(&paths, &PhpVersion::new(8, 2)).unwrap(),
+      19082
+    );
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
   fn resolves_highest_installed_patch_for_minor_version() {
     let root = std::env::temp_dir().join(format!("fabdev-runtime-resolve-{}", Uuid::new_v4()));
     let runtimes = RuntimePaths {
@@ -7934,18 +8090,22 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       mariadb: root.join("mariadb/current"),
     };
     add_php_runtime(&runtimes.php, "8.2.31");
-    let latest = add_php_runtime(&runtimes.php, "8.2.33");
+    add_php_runtime(&runtimes.php, "8.2.33");
+    assert_eq!(
+      runtimes.resolve_php(&"8.2.31".parse().unwrap()).unwrap(),
+      runtimes.php.join("8.2.31")
+    );
+    assert!(runtimes.resolve_php(&"8.2.32".parse().unwrap()).is_err());
+    let latest = add_php_runtime(&runtimes.php, "8.2.35");
     add_php_runtime(&runtimes.php, "8.3.20");
 
     assert_eq!(
       runtimes
-        .resolve_php(&PhpVersion { major: 8, minor: 2 })
+        .resolve_php(&PhpVersion::new(8, 2))
         .expect("resolve PHP 8.2"),
       latest
     );
-    assert!(runtimes
-      .resolve_php(&PhpVersion { major: 7, minor: 4 })
-      .is_err());
+    assert!(runtimes.resolve_php(&PhpVersion::new(7, 4)).is_err());
     std::fs::remove_dir_all(root).expect("remove fixture");
   }
 
@@ -7967,6 +8127,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       PHP_82_INI_TEMPLATE,
       PHP_85_INI_TEMPLATE,
       PHP_WINDOWS_INI_TEMPLATE,
+      PHP_WINDOWS_85_INI_TEMPLATE,
     ] {
       assert!(template.contains("memory_limit = 256M"));
     }
@@ -7987,11 +8148,28 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
 
     assert!(contents.contains("opcache.enable = 1"));
     if cfg!(windows) {
-      assert!(contents.contains("zend_extension = opcache"));
+      assert!(!contents.contains("zend_extension"));
       assert!(!contents.contains("imagick.so"));
     } else {
       assert!(!contents.contains("zend_extension"));
       assert!(contents.contains("@PHP_EXTENSION_API@/imagick.so"));
+    }
+  }
+
+  #[test]
+  fn windows_php_85_uses_builtin_opcache_without_changing_older_series_defaults() {
+    for series in ["7.4", "8.2", "8.4", "8.5"] {
+      let version: PhpVersion = series.parse().expect("parse PHP version");
+      let contents = php_ini_template_for_platform(&version, true);
+      assert_eq!(
+        contents.contains("zend_extension = opcache"),
+        series != "8.5"
+      );
+      assert!(contents.contains("opcache.enable = 1"));
+      assert!(contents.contains("extension = @GD_EXTENSION@"));
+      assert!(contents.contains("extension = mysqli"));
+      assert!(contents.contains("extension = pdo_mysql"));
+      assert!(!contents.contains("imagick.so"));
     }
   }
 
@@ -8049,7 +8227,14 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       std::fs::read_to_string(generated.php_ini).expect("read service php.ini");
 
     assert!(!contents.trim().is_empty());
+    #[cfg(unix)]
     assert_eq!(service_contents, contents);
+    #[cfg(windows)]
+    {
+      assert!(service_contents.starts_with(&contents));
+      assert!(service_contents.contains("curl.cainfo = "));
+      assert!(!contents.contains("curl.cainfo"));
+    }
     assert!(contents.contains("opcache"));
     assert!(!contents.contains("@RUNTIME_ROOT@"));
     assert!(!contents.contains("@SERVICE_ROOT@"));
@@ -8127,7 +8312,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
     std::fs::write(
       &managed,
       format!(
-        "zend_extension = \"{}/runtimes/php/{previous_version}/lib/php/extensions/{previous_extension_api}/opcache.so\"\n",
+        "memory_limit = 384M\nzend_extension = \"{}/runtimes/php/{previous_version}/lib/php/extensions/{previous_extension_api}/opcache.so\"\n",
         paths.root.display(),
       ),
     )
@@ -8140,6 +8325,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       .replace('\\', "/");
     let expected_runtime = runtime.to_string_lossy().replace('\\', "/");
 
+    assert!(contents.contains("memory_limit = 384M"));
     assert!(contents.contains(&format!(
       "{expected_runtime}/lib/php/extensions/no-debug-non-zts-fixture/opcache.so"
     )));
@@ -8153,7 +8339,7 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
     assert_migrates_managed_extension_paths_after_php_patch_update(
       "8.2",
       "8.2.33",
-      "8.2.34",
+      "8.2.35",
       "no-debug-non-zts-20220829",
     );
   }
@@ -8178,6 +8364,147 @@ plugin-dir=C:\\Users\\jimmywon\\AppData\\Local\\FabDev\\data\\runtimes\\mariadb\
       "8.5.11",
       "no-debug-non-zts-20250925",
     );
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn windows_php_follows_the_current_ca_across_versions_and_rebuilds() {
+    let root = std::env::temp_dir().join(format!("fabdev trust {}", Uuid::new_v4()));
+    let paths = AppPaths::from_root(&root);
+    let runtimes = RuntimePaths::from_runtime_root(&paths.runtimes);
+    let versions = ["8.2", "7.4"].map(|v| v.parse::<PhpVersion>().unwrap());
+    add_php_runtime(&runtimes.php, "8.2.35");
+    add_php_runtime(&runtimes.php, "7.4.33");
+    let bundle = |v| php_service_path(&paths, v).join("fabdev-curl-ca.pem");
+    for v in &versions {
+      let generated = generate_php_config(&paths, &runtimes, v).unwrap();
+      let ini = std::fs::read_to_string(generated.php_ini).unwrap();
+      assert!(ini.contains(&bundle(v).to_string_lossy().replace('\\', "/")));
+      assert!(!ini.contains("openssl.cafile"));
+      assert!(!std::fs::read_to_string(managed_php_ini_path(&paths, v))
+        .unwrap()
+        .contains("curl.cainfo"));
+    }
+    let first = ensure_local_ca(&paths).unwrap();
+    let old_root = std::fs::read_to_string(&first.certificate_path).unwrap();
+    for v in &versions {
+      let before = std::fs::read_to_string(bundle(v)).unwrap();
+      assert!(before.contains(old_root.trim()));
+      assert!(before.matches("BEGIN CERTIFICATE").count() > 1);
+    }
+    let custom = root.join("custom roots.pem");
+    let key = rcgen::KeyPair::generate().unwrap();
+    let other = rcgen::CertificateParams::default()
+      .self_signed(&key)
+      .unwrap()
+      .pem();
+    let input = format!("{other}{old_root}{old_root}");
+    std::fs::write(&custom, &input).unwrap();
+    let managed = managed_php_ini_path(&paths, &versions[0]);
+    let original = format!(
+      ";curl.cainfo = missing\n[curl]\ncurl.cainfo = \"{}\" ; custom\n[PATH=/example]\ndisplay_errors=Off\n",
+      custom.display()
+    );
+    std::fs::write(&managed, &original).unwrap();
+    let config = generate_php_config(&paths, &runtimes, &versions[0]).unwrap();
+    let ini = std::fs::read_to_string(config.php_ini).unwrap();
+    assert!(ini.find("fabdev-curl-ca.pem").unwrap() < ini.find("[PATH=").unwrap());
+    let text = std::fs::read_to_string(bundle(&versions[0])).unwrap();
+    assert_eq!(text.matches("BEGIN CERTIFICATE").count(), 2);
+    assert!(text.contains(other.trim()));
+    std::fs::remove_file(first.certificate_path).unwrap();
+    let second = ensure_local_ca(&paths).unwrap();
+    let current = std::fs::read_to_string(second.certificate_path).unwrap();
+    for v in &versions {
+      let rotated = std::fs::read_to_string(bundle(v)).unwrap();
+      assert!(!rotated.contains(old_root.trim()));
+      assert_eq!(rotated.matches(current.trim()).count(), 1);
+      generate_php_config(&paths, &runtimes, v).unwrap();
+      assert_eq!(rotated, std::fs::read_to_string(bundle(v)).unwrap());
+    }
+    assert_eq!(std::fs::read_to_string(managed).unwrap(), original);
+    assert_eq!(std::fs::read_to_string(custom).unwrap(), input);
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn windows_php_trust_survives_managed_and_system_mariadb_switches() {
+    let root = std::env::temp_dir().join(format!("fabdev-php-db-{}", Uuid::new_v4()));
+    let paths = AppPaths::from_root(&root);
+    let runtimes = RuntimePaths::from_runtime_root(&paths.runtimes);
+    add_php_runtime(&runtimes.php, "8.2.35");
+    let v = "8.2".parse().unwrap();
+    let ca = ensure_local_ca(&paths).unwrap();
+    let cert = std::fs::read_to_string(ca.certificate_path).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let settings = default_mariadb_settings(&paths, listener.local_addr().unwrap().port());
+    save_mariadb_settings_file(&paths, &settings).unwrap();
+    let db = paths.services.join("mariadb");
+    std::fs::create_dir_all(&db).unwrap();
+    let pid = db.join("mariadb.pid");
+    for managed in [false, true, false] {
+      if managed {
+        std::fs::write(&pid, std::process::id().to_string()).unwrap();
+      } else if pid.exists() {
+        std::fs::remove_file(&pid).unwrap();
+      }
+      let expected = if managed {
+        db.join("mariadb.sock")
+      } else {
+        settings.system_socket.clone()
+      };
+      assert_eq!(effective_mariadb_php_socket(&paths, &settings), expected);
+      generate_php_config(&paths, &runtimes, &v).unwrap();
+      let bundle = php_service_path(&paths, &v).join("fabdev-curl-ca.pem");
+      assert!(std::fs::read_to_string(bundle)
+        .unwrap()
+        .contains(cert.trim()));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  #[cfg(windows)]
+  #[test]
+  fn windows_php_validates_custom_trust_and_the_fabdev_fingerprint() {
+    let root = std::env::temp_dir().join(format!("fabdev-trust-{}", Uuid::new_v4()));
+    let paths = AppPaths::from_root(&root);
+    let runtimes = RuntimePaths::from_runtime_root(&paths.runtimes);
+    let v = "8.2".parse().unwrap();
+    add_php_runtime(&runtimes.php, "8.2.35");
+    ensure_local_ca(&paths).unwrap();
+    let custom = root.join("custom.pem");
+    let managed = managed_php_ini_path(&paths, &v);
+    std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+    let pem = rcgen::CertificateParams::default()
+      .self_signed(&rcgen::KeyPair::generate().unwrap())
+      .unwrap()
+      .pem();
+    std::fs::write(
+      &custom,
+      format!("{pem}-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----\n"),
+    )
+    .unwrap();
+    let ini = format!("openssl.cafile = '{}'\n", custom.display());
+    std::fs::write(&managed, &ini).unwrap();
+    let config = generate_php_config(&paths, &runtimes, &v).unwrap();
+    let service = std::fs::read_to_string(config.php_ini).unwrap();
+    assert!(service.contains("openssl.cafile = \""));
+    let bundle = php_service_path(&paths, &v).join("fabdev-curl-ca.pem");
+    let before = std::fs::read_to_string(&bundle).unwrap();
+    assert!(before.contains(pem.trim()));
+    assert!(!before.contains("PRIVATE KEY"));
+    std::fs::write(&custom, "not a CA").unwrap();
+    assert!(generate_php_config(&paths, &runtimes, &v).is_err());
+    let supervisor =
+      ServiceSupervisor::new(paths.clone(), runtimes.clone(), ServicePorts::system());
+    assert_eq!(supervisor.read_php_ini(&v).unwrap(), ini);
+    std::fs::write(&custom, pem).unwrap();
+    std::fs::write(paths.config.join("tls/ca.sha256"), "0".repeat(64)).unwrap();
+    assert!(generate_php_config(&paths, &runtimes, &v).is_err());
+    assert_eq!(std::fs::read_to_string(bundle).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(managed).unwrap(), ini);
+    std::fs::remove_dir_all(root).unwrap();
   }
 
   #[test]

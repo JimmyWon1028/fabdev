@@ -11,8 +11,13 @@ directories.workspace = true
 thiserror.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+anyhow.workspace = true
+pem = "3"
+schannel = "0.1"
+sha2.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
+  "Win32_Security_Cryptography",
   "Win32_UI_WindowsAndMessaging"
 ] }
 winreg = "0.55"

@@ -527,10 +527,7 @@ async function revealPhpIni() {
               {{ row.artifact
                 ? formatRuntimeTarget(row.artifact.platform, row.artifact.architecture)
                 : currentRuntimeTarget }}
-              <template v-if="row.state === 'update-available' && row.artifact">
-                {{ t('runtimes.updateTo', { version: row.artifact.version }) }}
-              </template>
-              <template v-else-if="row.runtime?.sites.length">
+              <template v-if="row.runtime?.sites.length">
                 {{ t('runtimes.siteCount', {
                   count: row.runtime.sites.length
                 }) }}

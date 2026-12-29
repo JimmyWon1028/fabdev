@@ -87,18 +87,37 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace --target x86_64-pc-windows-msvc
 
-      - name: Build fabDev Connect
-        run: cargo build -p fabdev-connect --release --target x86_64-pc-windows-msvc
-
       - name: Build unsigned NSIS installer
         run: pnpm --filter @fabdev/desktop exec tauri build --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows.conf.json
 
-      - name: Upload fabDev Connect
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: fabDev-Connect-Windows-x64
-          path: target/x86_64-pc-windows-msvc/release/fabdev-connect.exe
-          if-no-files-found: error
+      - name: Verify NSIS contents and report installer SHA-256
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem 'target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe')
+          if ($installers.Count -ne 1) { throw 'Expected a single NSIS installer' }
+          $setup = $installers[0]
+          $expected = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $info = $setup.VersionInfo
+          if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)" -ne $expected) {
+            throw "Unexpected installer version $($info.FileVersion)"
+          }
+          7z t $setup.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS integrity check failed' }
+          $listing = 7z l -slt $setup.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot list NSIS files' }
+          $files = $listing -replace '\\', '/'
+          $required = @('fabdev-desktop.exe', 'fabdev-agent.exe', 'fabdev-windows-helper.exe',
+            'runtime/manifest.json', 'runtime/nginx/current/nginx.exe', 'runtime/demo/public/index.php', 'uninstall.exe')
+          $manifest = Get-Content resources/runtime-packages/windows-x64-bundled.json -Raw | ConvertFrom-Json
+          foreach ($php in $manifest.packages | Where-Object name -eq 'php') {
+            $required += "runtime/$($php.destination)/php-cgi.exe"
+            $required += "runtime/$($php.destination)/php.exe"
+          }
+          foreach ($file in $required) {
+            if ($files -notcontains "Path = $file") { throw "Missing installer file $file" }
+          }
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$($setup.Name)  $($setup.Length) bytes  SHA256 $hash" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Upload Windows x64 installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

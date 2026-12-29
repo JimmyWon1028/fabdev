@@ -1,5 +1,5 @@
 use std::fmt::{Display, Formatter};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
@@ -17,11 +17,30 @@ const fn default_site_upstream_response_timeout_seconds() -> u16 {
 pub struct PhpVersion {
   pub major: u8,
   pub minor: u8,
+  pub patch: Option<u16>,
+}
+
+impl PhpVersion {
+  pub const fn new(major: u8, minor: u8) -> Self {
+    Self {
+      major,
+      minor,
+      patch: None,
+    }
+  }
+
+  pub fn series(&self) -> Self {
+    Self::new(self.major, self.minor)
+  }
 }
 
 impl Display for PhpVersion {
   fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
-    write!(formatter, "{}.{}", self.major, self.minor)
+    write!(formatter, "{}.{}", self.major, self.minor)?;
+    if let Some(patch) = self.patch {
+      write!(formatter, ".{patch}")?;
+    }
+    Ok(())
   }
 }
 
@@ -38,10 +57,23 @@ impl FromStr for PhpVersion {
       .next()
       .and_then(|part| part.parse::<u8>().ok())
       .ok_or_else(|| SiteError::InvalidPhpVersion(value.to_owned()))?;
-    if parts.next().is_some() || major < 7 {
+    let patch = parts
+      .next()
+      .map(|part| {
+        part
+          .parse::<u16>()
+          .map_err(|_| SiteError::InvalidPhpVersion(value.to_owned()))
+      })
+      .transpose()?;
+    let version = Self {
+      major,
+      minor,
+      patch,
+    };
+    if parts.next().is_some() || major < 7 || (patch.is_some() && version.to_string() != value) {
       return Err(SiteError::InvalidPhpVersion(value.to_owned()));
     }
-    Ok(Self { major, minor })
+    Ok(version)
   }
 }
 
@@ -166,7 +198,8 @@ pub fn create_site(input: SiteInput) -> Result<Site, SiteError> {
       }
       candidate
     }
-    None => detect_document_root(&project_path),
+    //2026.10.19 by codex, use the selected project directory without inferring a public subdirectory.
+    None => project_path.clone(),
   };
   let upstream_response_timeout_seconds = input
     .upstream_response_timeout_seconds
@@ -208,15 +241,6 @@ pub fn edit_site(previous: &Site, input: SiteEditInput) -> Result<Site, SiteErro
   updated.enabled = previous.enabled;
   updated.secured = previous.secured;
   Ok(updated)
-}
-
-pub fn detect_document_root(project_path: &Path) -> PathBuf {
-  let public = project_path.join("public");
-  if public.join("index.php").is_file() || public.join("index.html").is_file() {
-    public
-  } else {
-    project_path.to_path_buf()
-  }
 }
 
 pub fn normalize_domain(value: &str) -> Result<String, SiteError> {
@@ -284,23 +308,54 @@ mod tests {
         .to_string(),
       "8.2"
     );
-    assert!("8.2.33".parse::<PhpVersion>().is_err());
+    let pinned: PhpVersion = "8.2.33".parse().unwrap();
+    assert_eq!(pinned.to_string(), "8.2.33");
+    assert_eq!(pinned.series(), PhpVersion::new(8, 2));
+    for bad in [
+      "8.2.",
+      "8.2.33.1",
+      "8.2.033",
+      "8.2.-1",
+      "8.2.65536",
+      "8.2.33/..",
+    ] {
+      assert!(bad.parse::<PhpVersion>().is_err());
+    }
   }
 
   #[test]
-  fn detects_public_front_controller() {
+  fn uses_project_path_even_with_a_public_php_entry_point() {
     let root = temp_project();
-    assert_eq!(detect_document_root(&root), root.join("public"));
+    let site = create_site(SiteInput {
+      name: None,
+      domain: None,
+      project_path: root.clone(),
+      document_root: None,
+      php_version: None,
+      upstream_response_timeout_seconds: None,
+    })
+    .expect("create Site without inferring public");
+    assert_eq!(site.document_root, site.project_path);
+    assert_eq!(site.project_path, root.canonicalize().unwrap());
     std::fs::remove_dir_all(root).expect("remove test project");
   }
 
   #[test]
-  fn detects_static_public_document_root() {
+  fn uses_project_path_even_with_a_public_html_entry_point() {
     let root = std::env::temp_dir().join(format!("fabdev-static-site-{}", Uuid::new_v4()));
     std::fs::create_dir_all(root.join("public")).expect("create static project");
     std::fs::write(root.join("public/index.html"), "static")
       .expect("write static front controller");
-    assert_eq!(detect_document_root(&root), root.join("public"));
+    let site = create_site(SiteInput {
+      name: None,
+      domain: None,
+      project_path: root.clone(),
+      document_root: None,
+      php_version: None,
+      upstream_response_timeout_seconds: None,
+    })
+    .expect("create static Site without inferring public");
+    assert_eq!(site.document_root, site.project_path);
     std::fs::remove_dir_all(root).expect("remove static project");
   }
 
@@ -320,7 +375,7 @@ mod tests {
     assert!(site.domain.ends_with(".test"));
     assert_eq!(
       site.document_root,
-      root.canonicalize().expect("canonical root").join("public")
+      root.canonicalize().expect("canonical root")
     );
     std::fs::remove_dir_all(root).expect("remove test project");
   }
@@ -378,6 +433,35 @@ mod tests {
       Err(SiteError::EmptyName)
     ));
     std::fs::remove_dir_all(root).expect("remove test project");
+  }
+
+  #[test]
+  fn editing_without_a_separate_root_uses_the_selected_project_path() {
+    let root = temp_project();
+    let previous = create_site(SiteInput {
+      name: Some("ERP".to_owned()),
+      domain: Some("erp.test".to_owned()),
+      project_path: root.clone(),
+      document_root: Some(root.join("public")),
+      php_version: None,
+      upstream_response_timeout_seconds: None,
+    })
+    .expect("create legacy Site");
+    let updated = edit_site(
+      &previous,
+      SiteEditInput {
+        name: previous.name.clone(),
+        domain: previous.domain.clone(),
+        project_path: root.clone(),
+        document_root: None,
+        upstream_response_timeout_seconds: None,
+      },
+    )
+    .expect("edit Site with one path");
+    assert_eq!(updated.id, previous.id);
+    assert_eq!(updated.document_root, updated.project_path);
+    assert_ne!(updated.document_root, previous.document_root);
+    std::fs::remove_dir_all(root).unwrap();
   }
 
   #[test]

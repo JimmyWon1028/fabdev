@@ -60,7 +60,7 @@ open target/debug/bundle/macos/fabDev.app
 pnpm run build:community:macos
 ```
 
-產物位於 `artifacts/fabDev-Community-<version>-macos-arm64.dmg`，並附有同名 `.sha256`。目前 macOS Community DMG 為 v0.1.33，內建 PHP 7.4.33、PHP 8.2.35、Nginx 1.30.4 與 dnsmasq 2.93，另包含唯一的 `demo.test` 範例及可雙擊的安裝與移除程序。PHP 8.4.27／8.5.12、MariaDB 12.3.2 與 Node.js 20／24 是由 [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) 獨立發布的選裝 Runtime Package，需由主控台另外安裝，不放入 App Release。內建 PHP 以目前確認的設定作為初始 `php.ini`，其中 `upload_max_filesize` 與 `post_max_size` 均為 64M；首次啟動會依使用者目錄產生正確的 Runtime、Log 與 Session 路徑，不包含建置電腦的絕對路徑。本機候選包與 GitHub Actions Release Assets 都會依發布流程完成完整性驗證。
+產物位於 `artifacts/fabDev-Community-<version>-macos-arm64.dmg`，並附有同名 `.sha256`。目前 macOS Community DMG 為 v0.1.33，內建 PHP 7.4.33、PHP 8.2.35、Nginx 1.30.4 與 dnsmasq 2.93，另包含唯一的 `demo.test` 範例及可雙擊的安裝與移除程序。PHP 8.4.29／8.5.12、MariaDB 12.3.2 與 Node.js 20／24 是由 [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) 獨立發布的選裝 Runtime Package，需由主控台另外安裝，不放入 App Release。內建 PHP 以目前確認的設定作為初始 `php.ini`，其中 `upload_max_filesize` 與 `post_max_size` 均為 64M；首次啟動會依使用者目錄產生正確的 Runtime、Log 與 Session 路徑，不包含建置電腦的絕對路徑。本機候選包與 GitHub Actions Release Assets 都會依發布流程完成完整性驗證。
 
 Community 安裝程式會驗證 DMG 內的 `SHA256SUMS`，再要求一次管理員權限安裝 `/Applications/fabDev.app` 與固定功能的 LaunchDaemon。更新會保留 Sites、Runtime 與 `php.ini`；移除程序預設保留資料，只有使用者再次確認才會把資料移到垃圾桶。完整操作說明在 [`distribution/macos/community/INSTALL.zh-TW.md`](distribution/macos/community/INSTALL.zh-TW.md)。
 
@@ -73,11 +73,11 @@ App 公開下載使用 [fabdev GitHub Releases](https://github.com/JimmyWon1028/
 | [`JimmyWon1028/fabdev`](https://github.com/JimmyWon1028/fabdev) | Desktop App、macOS DMG、Windows Setup、App Manifest | 使用 App SemVer 與 `v<version>` Tag |
 | [`JimmyWon1028/fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) | Runtime Catalog、選裝 Runtime Package 及 checksum | 使用單調遞增的 `catalog-vN`，不跟隨 App 版號 |
 
-目前 Runtime Latest 是 `catalog-v5`：`fabdev-runtime-v2.json` 的 `catalogSequence=5`、最低 App `0.1.32`、最低 Agent Protocol `37`，共列出 Windows x64 與 macOS ARM64 各 7 項。兩平台同步提供 PHP 7.4.33／8.2.35／8.4.27／8.5.12，6 個 MariaDB／Node.js 項目的資料保持不變。Catalog 換版只更新可安裝清單，不會重打未變更的 Package。
+[Runtime Catalog v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 提供 Windows x64 12 項與 macOS ARM64 11 項，最低需求為 App 0.1.32 和 Agent Protocol 37。Windows 0.1.34 測試候選版（Protocol 45）按完整版本列出 PHP，各站台可指定已安裝的版本。移除後只要清單仍有對應套件，就能重新安裝。正式版 0.1.33 仍按系列顯示線上版本。
 
 Windows x64 使用 Current User NSIS 單檔安裝程式；完整的建置環境、Runtime／sidecar 準備、Windows 11 驗收及除錯經驗整理在 [`docs/WINDOWS_X64_PACKAGING.md`](docs/WINDOWS_X64_PACKAGING.md)。
 
-Windows x64 與 macOS ARM64 的 PHP 7.4.33／8.2.35／8.4.27／8.5.12、MariaDB 12.3.2 與 Node.js 20.20.2／24.20.0，均由 Runtime Catalog 管理為獨立選裝套件。Windows 套件可由 `./scripts/build-windows-runtime-packages.sh` 建立，輸出為 `artifacts/windows-x64/runtimes/` 下配對的 Release JSON 與 `.tar.gz`。新建或替換 Package 必須發布到 `fabdev-runtimes` 的新 Release，再由下一個 `catalog-vN` 引用，不得混入 App Release；單純修改安裝清單時只發布新 Catalog，不重打未變更的 Package。MariaDB 與 Node.js 來源除了固定 SHA-256，也會驗證官方 PGP 簽章與完整 Fingerprint。
+Windows x64 與 macOS ARM64 的 PHP 7.4、8.2、8.4、8.5 各系列、MariaDB 12.3.2 與 Node.js 20.20.2／24.20.0，均由 Runtime Catalog 管理為獨立選裝套件。Windows 套件可由 `./scripts/build-windows-runtime-packages.sh` 建立，輸出為 `artifacts/windows-x64/runtimes/` 下配對的 Release JSON 與 `.tar.gz`。新建或替換 Package 必須發布到 `fabdev-runtimes` 的新 Release，再由下一個 `catalog-vN` 引用，不得混入 App Release；單純修改安裝清單時只發布新 Catalog，不重打未變更的 Package。MariaDB 與 Node.js 來源除了固定 SHA-256，也會驗證官方 PGP 簽章與完整 Fingerprint。
 
 ## Runtime 建置與安裝
 

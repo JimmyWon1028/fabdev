@@ -1,7 +1,64 @@
 # fabDev 穩定基線與 Roadmap
 
 > 更新日期：2026-12-29
-> 目前階段：[0.1.33 Latest Stable](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.33) 已依 Windows-first 順序發布 Windows 11 x64 並補齊 macOS 13+ ARM64。Agent Protocol 為 `44`。選裝 Runtime 由 [fabdev-runtimes](https://github.com/JimmyWon1028/fabdev-runtimes/releases) 的 `catalog-v5` 獨立管理。
+> 目前階段：[0.1.33 Latest Stable](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.33) 已依 Windows-first 順序發布 Windows 11 x64 並補齊 macOS 13+ ARM64。Agent Protocol 為 `44`。選裝 Runtime 由 [fabdev-runtimes 的 catalog-v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 獨立管理。
+
+## 2026-12-29 Windows x64 0.1.34 測試候選（未發布）
+
+- 以正式標籤 `v0.1.33` 的原始碼與 `main` 的發布紀錄整合。App 0.1.34、Agent Protocol 45。保留 Windows PHP 憑證信任、PHP 8.5 內建 OPcache、原有 bundled Runtime 與已移除 Connect 的發行流程。Runtime Catalog v7 獨立發布，未重包或變更任何 Runtime。
+- Sites 顯示實際完整版本，可逐站選取同系列不同 PHP。舊有系列選擇保持自動解析，固定版本缺少時回復切換。使用中或全域版本仍受保護。PHP 清單逐版顯示可用套件，移除後可重新安裝。Windows 用獨立 FastCGI 端點，macOS 使用獨立 PHP-FPM Socket。
+- 提交前通過 `pnpm test` 共 569 項（Desktop 182、Release 26、Rust 351、Helper 10），另略過 7 項 Rust 測試。`pnpm lint`、前端建置與 `git diff --check` 通過。
+- 隔離 macOS Agent 經 Nginx 同時取得 PHP 8.4.24、8.4.27、8.4.29 的 HTTP 200，單站切換、使用中移除保護、缺版回復、重啟及停止後 Port、Socket、PID 清理均通過。首次在重啟回應後立即連暫存埠曾遇到拒絕連線，改由測試程式等待該埠就緒再驗證，兩次啟動分別等候 25 和 23 毫秒。
+- Windows 候選由推送至 `main` 觸發一次。上傳前核對 NSIS 版本、完整性與必要檔案，輸出安裝程式 SHA-256。待 Repository Owner 實機驗收。正式版仍為 0.1.33，未建立新版 Tag、Draft 或 macOS 安裝包。
+
+## 2026-12-29 PHP 移除後重新安裝與 Runtime Catalog v7
+
+- 先前清單 v6 沒有列出舊套件，Desktop 也只保留每個系列的最新線上版本。本機 dev 現在依完整版本合併已安裝與線上項目。移除後保留仍有套件的版本，清除該版本的更新和完成狀態。Agent 安裝較舊版本時，使用對應版本的服務設定執行健康檢查，避免誤測同系列新版。全域及站台使用中的版本仍受移除保護。
+- [catalog-v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 於 20:48:44（Asia/Taipei）發布為 Latest，Release ID `502380462`。標籤與 Runtime 倉庫 `main` 同指向[完整索引提交 0f45fed](https://github.com/JimmyWon1028/fabdev-runtimes/commit/0f45fedc4c5bc07cfaee29d79ae4404651af2798)。`runtime-index-v1.json` 保留 v6 全部 14 項，恢復 macOS ARM64 和 Windows x64 的 8.2.35、8.4.24、8.4.27、8.5.10，另恢復 Windows x64 的 8.2.33，合計 23 項。macOS 8.2.33 僅曾隨 App 內建，依指定範圍未加入。
+- 已下載上述 9 個原封裝，比對原清單來源紀錄、大小、GitHub digest 和 SHA-256。新附件僅有 `fabdev-runtime-v2.json` 與 `SHA256SUMS`。清單 SHA-256 為 `14bbbfd85ed62a187981c826b41f79c2a29f8c658d30bb169063b5944c21c59d`。草稿及發布後的固定網址與 Latest 公開下載均逐位元相符，通過 0.1.32 和 0.1.33 清單驗證。前六版附件 ID、大小和 digest 均未變更。
+- macOS 隔離 dev Agent 使用上述四個實際封裝通過安裝、移除、重裝，核對 CLI、安裝紀錄、移除標記和清單狀態。發布後再以全新隔離目錄從公開 Latest 讀取 8 個 PHP 版本，從 GitHub 下載 8.4.27，安裝、移除並從已驗證快取重裝成功。全域維持 8.2.37，8.4.29 保留。WebKit 使用 v7 清單及模擬安裝狀態，確認移除 8.4.27 後同一列可按「安裝」，重裝後沒有重複列。
+- `pnpm test` 通過 Desktop 182、Release 24、Rust 350、Helper 10，共 566 項，另略過 7 項 Rust 測試。`pnpm lint`、前端建置、dev Agent 建置與簽章驗證、Windows GNU 交叉編譯檢查和 `git diff --check` 通過。未做 Windows 實機重裝。未更動使用者的 PHP 或站台，未推送 App 原始碼、重打 App 或改動正式版。0.1.33 正式版仍按系列顯示線上版本。
+
+## 2026-12-29 macOS dev 的 Sites 可指定已安裝的完整 PHP 版本
+
+- 原本顯示完整版本後仍按系列合併選項。現在站台清單和新增站台可選所有已安裝版本，切換直接送出完整版本。原有系列設定按網域對應實際執行版本，搜尋與排序也採用該版本。「-」保留靜態站台限制。新增表單預設選全域完整版本。
+- 本機 Agent Protocol 更新至 45，App 仍為 0.1.33。SQLite 保留原系列欄位，新增可空的 `php_runtime` 儲存固定版本。已發布的 Protocol 44 僅依系列選版。站台指定不存在的版本時切換失敗並回復。使用者的 PHP 設定仍按系列共用，各版本分開產生服務設定及 FastCGI 端點。
+- 實際 dev Agent 在隔離資料目錄通過重新啟動、指定版本保留、拒絕移除與切換失敗回復。另用僅將系統入口健康檢查指向臨時埠的測試副本，透過 Nginx 同時取得三個站台 HTTP 200，分別執行 8.2.33、8.2.35、8.2.37。單站切換、切回、重啟、轉為靜態站及移除閒置版本通過。停止後檢查測試埠、PID 檔與 Socket 均已釋放。
+- 隔離 WebKit 以模擬資料驗證選單六個版本與靜態選項、選取 8.2.33 送出完整版本、新增預設值及文字寬度。Windows GNU 交叉編譯檢查通過，未做 Windows 實機測試。未操作使用者站台或移除本機 PHP。由使用者啟動 dev 驗收，未推送或重發安裝包。
+
+- 前端建置、開發版 Agent 建置與簽章檢查、`pnpm lint`、`git diff --check` 均通過。`pnpm test` 通過 Desktop 180、Release 24、Rust 349、Helper 10，共 563 項，另 7 項 Rust 測試略過。
+
+## 2026-12-29 macOS dev 的 Sites 顯示完整 PHP 版本
+
+- `apps/desktop/src/views/SitesView.vue` 的站台清單、新增選單及切換成功訊息使用 Agent 回報的實際修補版本。同系列尚未有站台時，依 Agent 排序顯示已安裝的最高修補版本。服務狀態變更或重新整理 Site Home 時更新清單。每系列仍只有一個選項，儲存及切換沿用原系列值，靜態站台保留「-」。
+- `apps/desktop/src/utils/site.ts` 可用系列或畫面上的完整版本搜尋。`apps/desktop/src/styles.css` 只調整 PHP 選單的內距，保留原欄寬。回歸測試位於 `apps/desktop/src/views/SitesView.test.ts` 和 `apps/desktop/src/utils/site.test.ts`。
+- 已核對本機 Vite 提供新版 Sites，Agent 回報 22 個站台使用 8.2.37、3 個使用 7.4.33。隔離 macOS WebKit 使用模擬站台驗證服務狀態變更時從 8.2.35 更新為 8.2.37、切換 7.4.33 送出 7.4、新增站台全域版本標示及選單文字寬度。未更動實際站台或重啟服務，實際 Desktop 畫面留給使用者驗收。未推送、進版或重新打包。
+
+- 前端建置、`pnpm lint` 與 `git diff --check` 通過。`pnpm test` 通過 562 項，另 7 項 Rust 測試略過。
+
+## 2026-12-29 macOS dev 依完整 PHP 版本統計站台並保護使用中的版本
+
+- 核對 v0.1.31、v0.1.32、v0.1.33 標籤，兩平台共用的清單與移除檢查都只比對主版及次版，導致同一批 22 個站台重複列在每個 8.2 修補版本。新回歸測試在修正前重現誤判。
+- `crates/services/src/lib.rs` 記錄每個 PHP-FPM／CGI 子程序實際啟動的 Runtime 目錄。程序仍在執行時保護該目錄，沒有執行中的程序時沿用啟動邏輯，依數字選擇該系列具備服務執行檔的最高修補版本。另測試移除舊版後 Managed／System MariaDB Socket 切換。
+- `crates/agent/src/main.rs` 讓清單與移除共用完整路徑的站台統計，保留全域版本的移除保護。未修改站台資料、UI、Agent Protocol 或 CLI 整合。獨立啟動的 PHP CLI 程序不列入站台數量。
+- macOS ARM64 dev Agent 使用 22 個隔離站台與 Runtime 副本實測，8.2.37 顯示 22，8.2.35 和 8.2.33 顯示 0，兩個舊版可移除。第一次啟動服務時系統入口未就緒，另以測試副本將入口健康檢查指向隔離埠。8.2.35 運行時新增 8.2.37 並切為全域，兩者均受保護。移除 8.2.33 後 HTTP 200 仍回報 8.2.35。重啟後 HTTP 200 回報 8.2.37 並可移除 8.2.35。停止後測試埠、PID 檔與 Socket 均已釋放。
+- `pnpm test` 通過 559 項，另 7 項 Rust 測試略過。`pnpm lint`、`git diff --check`、dev Agent 建置及本機簽章驗證通過。僅更新本機 dev，未移除使用者的 Runtime。Desktop 實際按鈕由使用者重啟 dev 後驗收。未測 Windows 實機、推送、進版或重發安裝包。
+
+## 2026-12-29 本機 dev 更新 PHP 8.2.37、8.4.29 並修正 macOS 線上安裝
+
+- Runtime 發布後另獲授權更新本機 dev。Agent 0.1.33 讀取 Catalog v6 並驗證 8.4.29 成功，安裝時卻拒絕該版本。原本 macOS 線上安裝只接受 8.4.24 與 8.5.10，已發布的 App v0.1.33 也有這個限制。這次只改本機 dev，尚未推送、進版或重新發布 App。
+- `crates/agent/src/main.rs` 讓線上與本機 PHP 安裝共用既有系列規則。macOS 支援 7.4、8.2、8.3、8.4、8.5，Windows 維持既有版本解析。平台、架構、Catalog、大小、雜湊與安裝時健康檢查均保留。新增回歸涵蓋修補版本、不支援系列、錯誤格式及未知平台。
+- 透過修正後的 dev Agent 讀取線上清單，重用 v6 公開下載且已核對的兩個 ARM64 封裝，由更新流程重驗並安裝。8.2.35 升為 8.2.37，8.4.24 升為 8.4.29，兩份安裝紀錄的序號及雜湊均正確。保留舊版，FabDev 全域 PHP 仍為 8.2 系列，未啟用終端機整合。站台定義未變，原有 ini 只更新受管路徑。安裝前 dev 已退出，完成後關閉暫時 Agent。
+- 兩版以實際服務 ini 通過 CLI、cURL、OpenSSL、GD、MySQLi、PDO MySQL、OPcache、隔離 PHP-FPM FastCGI 與 Nginx HTTP 檢查。未啟動使用者站台，也未測試桌面 UI 操作。完整測試通過 558 項，另 7 項 Rust 測試略過。
+
+## 2026-12-29 PHP 8.2.37 與 8.4.29 雙平台 Runtime 發布
+
+- [catalog-v6](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v6) 於 19:48:37（Asia/Taipei）正式發布為 Latest，Release ID `502300157`。標籤與 Runtime 倉庫 `main` 同指向[完整索引提交 9c455fc](https://github.com/JimmyWon1028/fabdev-runtimes/commit/9c455fcc024f0c43bdaf171888843f85f67c7980)。本次僅提交 `runtime-index-v1.json`，以 v5 公開清單為準，將倉庫原有的 12 項補齊為 14 項。
+- Windows x64 與 macOS ARM64 的 PHP 8.2.35、8.4.27 分別更新為 8.2.37、8.4.29。其餘 10 項完整保留。最低 App 0.1.32、Agent Protocol 37。固定 Latest 入口驗證為序號 6，Catalog SHA-256 為 `4dc5766e8a2103e7119dfe9b0db7f8fa9f1a64d6c362ffed59997119de46a91e`。
+- 依 App v0.1.33 的腳本建置。Windows 官方 NTS ZIP 通過 SHA-256，兩份封裝共 161 個檔案與官方原檔逐位元相同。在 Windows 11 x64 隔離測試 CLI、PHP-CGI FastCGI、cURL、OpenSSL、GD、MySQLi、PDO MySQL、OPcache。首次清理時 OPcache DLL 尚未釋放，確認程序結束並清理後重測，兩版均通過，測試埠與暫存目錄已釋放。
+- macOS 官方原始碼通過 SHA-256、PGP 簽章和完整指紋檢查。實際封裝解壓後驗證 CLI、PHP-FPM FastCGI、Nginx HTTP、擴充及 62 個 Mach-O 的 ARM64 架構、最低 macOS 13.0 和動態相依路徑。Runtime 模組 29 項測試通過。
+- 草稿及公開版各 10 個附件共 171,703,227 bytes，兩階段均回下載並通過 GitHub digest、大小、逐位元、個別與總 SHA-256 驗證。公開版驗證使用未登入網址。舊版 v1、v4、v5 附件與 App Release 比對不變，無殘留 Runtime 草稿。
+- 未更新 App 安裝包、內建 Runtime、本機已安裝 PHP 或站台設定。實際使用者透過 App 重新整理、下載、安裝與切換站台仍待驗收。保留舊版即可切回。已發布檔案沿用不可覆寫規則。
 
 ## 2026-12-29 Windows-first Stable 0.1.33 補齊 macOS ARM64
 

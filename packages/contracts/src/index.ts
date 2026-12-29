@@ -1,4 +1,7 @@
-export const protocolVersion = 44
+export const protocolVersion = 45
+
+//2026.12.29 by codex, a Site accepts a series, an exact installed patch, or null for static hosting.
+export type SitePhpVersion = string | null
 
 export type ServiceState =
   | 'notInstalled'
@@ -37,7 +40,7 @@ export interface Site {
   domain: string
   projectPath: string
   documentRoot: string
-  phpVersion: string | null
+  phpVersion: SitePhpVersion
   enabled: boolean
   secured: boolean
   upstreamResponseTimeoutSeconds: number
@@ -48,7 +51,7 @@ export interface SiteInput {
   domain?: string
   projectPath: string
   documentRoot?: string
-  phpVersion: string | null
+  phpVersion: SitePhpVersion
   upstreamResponseTimeoutSeconds?: number
 }
 
@@ -269,7 +272,7 @@ export type AgentRequest =
   | { type: 'addSite'; payload: SiteInput }
   | { type: 'updateSite'; payload: { siteId: string; input: SiteEditInput } }
   | { type: 'removeSite'; payload: { siteId: string } }
-  | { type: 'setSitePhp'; payload: { siteId: string; phpVersion: string | null } }
+  | { type: 'setSitePhp'; payload: { siteId: string; phpVersion: SitePhpVersion } }
   | { type: 'ensureLocalCa' }
   | { type: 'setSiteHttps'; payload: { siteId: string; secured: boolean } }
   | { type: 'getLanShare' }

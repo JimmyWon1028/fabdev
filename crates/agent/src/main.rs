@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+#[cfg(test)]
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
@@ -430,15 +431,13 @@ impl RuntimeUpdateManager {
 }
 
 struct LanShareState {
-  upstream: SocketAddr,
   server: Option<ShareServer>,
   info: Option<LanShareInfo>,
 }
 
 impl LanShareState {
-  fn new(http_port: u16) -> Self {
+  fn new() -> Self {
     Self {
-      upstream: SocketAddr::from((Ipv4Addr::LOCALHOST, http_port)),
       server: None,
       info: None,
     }
@@ -453,53 +452,6 @@ impl LanShareState {
       .info
       .as_ref()
       .is_some_and(|info| info.sites.iter().any(|site| site.site_id == site_id))
-  }
-
-  async fn start(&mut self, site: &Site, port: u16) -> Result<LanShareInfo> {
-    if port < 1024 {
-      bail!("LAN Site Share must use an unprivileged port");
-    }
-    if let Some(info) = self.info.as_mut() {
-      if info.port != port {
-        bail!(
-          "LAN Site Share is already running on port {}; stop all shared Sites before changing the port",
-          info.port
-        );
-      }
-      if !info.sites.iter().any(|shared| shared.site_id == site.id) {
-        info.sites.push(LanShareSiteInfo {
-          site_id: site.id,
-          domain: site.domain.clone(),
-        });
-        info
-          .sites
-          .sort_by(|left, right| left.domain.cmp(&right.domain));
-      }
-      let info = info.clone();
-      if let Some(server) = self.server.as_ref() {
-        server
-          .set_allowed_domains(info.sites.iter().map(|site| site.domain.clone()).collect())
-          .await?;
-      }
-      return Ok(info);
-    }
-    let server = ShareServer::start_restricted(
-      SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)),
-      self.upstream,
-      vec![site.domain.clone()],
-    )
-    .await?;
-    let info = LanShareInfo {
-      host: discover_lan_ipv4()?.to_string(),
-      port: server.local_addr().port(),
-      sites: vec![LanShareSiteInfo {
-        site_id: site.id,
-        domain: site.domain.clone(),
-      }],
-    };
-    self.server = Some(server);
-    self.info = Some(info.clone());
-    Ok(info)
   }
 
   async fn stop_site(&mut self, site_id: uuid::Uuid) -> Result<Option<LanShareInfo>> {
@@ -664,7 +616,7 @@ async fn main() -> Result<()> {
     lifecycle_operations: Mutex::new(LifecycleOperationState::default()),
     sites: Mutex::new(repository),
     services: Mutex::new(supervisor),
-    lan_share: Mutex::new(LanShareState::new(arguments.http_port)),
+    lan_share: Mutex::new(LanShareState::new()),
     proxy_manager: Mutex::new(proxy_manager),
     runtime_updates: RuntimeUpdateManager::default(),
     shutdown: Arc::new(Notify::new()),
@@ -1348,37 +1300,11 @@ async fn handle_request(request: AgentRequest, state: &AgentState) -> AgentRespo
       AgentResponse::SiteHttpsChanged(updated)
     }
     AgentRequest::GetLanShare => AgentResponse::LanShare(state.lan_share.lock().await.info()),
-    AgentRequest::StartLanShare { site_id, port } => {
-      let site = match state.sites.lock().await.list() {
-        Ok(sites) => sites.into_iter().find(|site| site.id == site_id),
-        Err(error) => return internal_error(error),
-      };
-      let Some(site) = site else {
-        return AgentResponse::Error {
-          code: "site_not_found".to_owned(),
-          message: "Site not found".to_owned(),
-        };
-      };
-      if !site.enabled {
-        return AgentResponse::Error {
-          code: "site_disabled".to_owned(),
-          message: "enable the Site before sharing it over LAN".to_owned(),
-        };
-      }
-      if state.services.lock().await.status().nginx != ServiceState::Running {
-        return AgentResponse::Error {
-          code: "nginx_not_running".to_owned(),
-          message: "start fabDev Web services before sharing a Site".to_owned(),
-        };
-      }
-      match state.lan_share.lock().await.start(&site, port).await {
-        Ok(info) => AgentResponse::LanShare(Some(info)),
-        Err(error) => AgentResponse::Error {
-          code: "lan_share_start_failed".to_owned(),
-          message: error.to_string(),
-        },
-      }
-    }
+    //2026.10.19 by codex, reject retired sharing requests while preserving legacy status and cleanup commands.
+    AgentRequest::StartLanShare { .. } => AgentResponse::Error {
+      code: "lan_share_removed".to_owned(),
+      message: "LAN Site Share is no longer available".to_owned(),
+    },
     AgentRequest::StopLanShareSite { site_id } => {
       match state.lan_share.lock().await.stop_site(site_id).await {
         Ok(info) => AgentResponse::LanShare(info),
@@ -1534,36 +1460,27 @@ async fn handle_request(request: AgentRequest, state: &AgentState) -> AgentRespo
       terminal_php_response(&state.paths, TerminalPhpAction::Disable)
     }
     AgentRequest::RemovePhpRuntime { version } => {
-      let series = match php_series(&version) {
-        Ok(series) => series,
-        Err(error) => {
-          return AgentResponse::Error {
-            code: "invalid_runtime_version".to_owned(),
-            message: error.to_string(),
-          };
-        }
-      };
-      let sites = match state.sites.lock().await.list() {
-        Ok(sites) => sites,
-        Err(error) => return internal_error(error),
-      };
-      let used_by = sites
-        .iter()
-        .filter(|site| {
-          site
-            .php_version
-            .as_ref()
-            .is_some_and(|version| version.to_string() == series)
-        })
-        .map(|site| site.domain.clone())
-        .collect::<Vec<_>>();
-      if !used_by.is_empty() {
+      if let Err(error) = php_series(&version) {
         return AgentResponse::Error {
-          code: "runtime_in_use".to_owned(),
-          message: format!("PHP {version} is used by Sites: {}", used_by.join(", ")),
+          code: "invalid_runtime_version".to_owned(),
+          message: error.to_string(),
         };
       }
       let runtime_root = state.paths.runtimes.clone();
+      let usage = match php_runtime_usage(state).await {
+        Ok(usage) => usage,
+        Err(error) => return internal_error(error),
+      };
+      if let Some(used_by) = usage.get(&runtime_root.join("php").join(&version)) {
+        return AgentResponse::Error {
+          code: "runtime_in_use".to_owned(),
+          message: if used_by.is_empty() {
+            format!("PHP {version} is still running")
+          } else {
+            format!("PHP {version} is used by Sites: {}", used_by.join(", "))
+          },
+        };
+      }
       let result = tokio::task::spawn_blocking(move || -> Result<()> {
         mark_runtime_removed(&runtime_root, "php", &version)?;
         if let Err(error) = remove_installed_version(&runtime_root, "php", &version) {
@@ -2476,10 +2393,28 @@ fn validate_runtime_operation_package(
   Ok(())
 }
 
+fn php_install_service_version(runtime_root: &Path, exact: PhpVersion) -> PhpVersion {
+  //2026.12.29 by codex, validate older patches separately without replacing the default pool.
+  let series = exact.series();
+  if RuntimePaths::from_runtime_root(runtime_root)
+    .resolve_php(&series)
+    .is_ok_and(|path| path == runtime_root.join("php").join(exact.to_string()))
+  {
+    series
+  } else {
+    exact
+  }
+}
+
 async fn install_downloaded_php_runtime(
   state: &AgentState,
   downloaded: &fabdev_updater::DownloadedRuntimeUpdate,
 ) -> Result<()> {
+  let exact = downloaded
+    .version
+    .parse::<PhpVersion>()
+    .context("invalid PHP Runtime version")?;
+  let series = exact.series();
   let runtime_root = state.paths.runtimes.clone();
   let active_before = active_version(&runtime_root, "php")?;
   let artifact_path = downloaded.path.clone();
@@ -2507,10 +2442,8 @@ async fn install_downloaded_php_runtime(
   .context("Runtime installation task failed")?;
   let transaction = install_result?;
 
-  let php_version = php_series(&downloaded.version)?
-    .parse::<PhpVersion>()
-    .context("invalid installed PHP Runtime series")?;
-  let config_directory = state.paths.config.join("php").join(php_version.to_string());
+  let php_version = php_install_service_version(&runtime_root, exact);
+  let config_directory = state.paths.config.join("php").join(series.to_string());
   let service_directory = state
     .paths
     .services
@@ -3217,21 +3150,6 @@ async fn stop_with_cleanup(
   Ok(())
 }
 
-fn discover_lan_ipv4() -> Result<Ipv4Addr> {
-  let socket =
-    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).context("unable to create LAN address probe")?;
-  socket
-    .connect((Ipv4Addr::new(192, 0, 2, 1), 9))
-    .context("unable to select a LAN network route")?;
-  let address = socket.local_addr()?.ip();
-  match address {
-    std::net::IpAddr::V4(address) if !address.is_loopback() && !address.is_unspecified() => {
-      Ok(address)
-    }
-    _ => bail!("unable to discover a usable LAN IPv4 address"),
-  }
-}
-
 async fn ensure_site_home(state: &AgentState) -> Result<PathBuf> {
   let configured = state.sites.lock().await.site_home()?;
   let path = configured
@@ -3432,6 +3350,8 @@ fn discover_home_sites(
     }
     if let Some(existing) = existing_by_path.get(&site.project_path) {
       site.id = existing.id;
+      //2026.10.19 by codex, keep saved roots when rescanning existing Sites after changing the default.
+      site.document_root = existing.document_root.clone();
       site.php_version = existing.php_version.clone();
       site.enabled = existing.enabled;
       site.secured = existing.secured;
@@ -3497,10 +3417,15 @@ fn terminal_php_response(paths: &AppPaths, action: TerminalPhpAction) -> AgentRe
   }
 }
 
-async fn php_runtime_state(state: &AgentState) -> Result<PhpRuntimeState> {
+async fn php_runtime_usage(state: &AgentState) -> Result<HashMap<PathBuf, Vec<String>>> {
   let sites = state.sites.lock().await.list()?;
+  state.services.lock().await.php_runtime_usage(&sites)
+}
+
+async fn php_runtime_state(state: &AgentState) -> Result<PhpRuntimeState> {
+  let usage = php_runtime_usage(state).await?;
   let runtime_root = state.paths.runtimes.clone();
-  tokio::task::spawn_blocking(move || build_php_runtime_state(&runtime_root, &sites))
+  tokio::task::spawn_blocking(move || build_php_runtime_state(&runtime_root, usage))
     .await
     .context("Runtime state task failed")?
 }
@@ -3547,7 +3472,7 @@ fn node_runtime_binary(runtime_root: &Path, version: &str) -> PathBuf {
 
 fn build_php_runtime_state(
   runtime_root: &std::path::Path,
-  sites: &[Site],
+  mut usage: HashMap<PathBuf, Vec<String>>,
 ) -> Result<PhpRuntimeState> {
   let global_version = active_version(runtime_root, "php")?;
   let installed = list_installed_versions(runtime_root, "php")?
@@ -3555,16 +3480,9 @@ fn build_php_runtime_state(
     .filter(|version| php_runtime_binary(runtime_root, version).is_file())
     .map(|version| {
       let series = php_series(&version)?;
-      let runtime_sites = sites
-        .iter()
-        .filter(|site| {
-          site
-            .php_version
-            .as_ref()
-            .is_some_and(|version| version.to_string() == series)
-        })
-        .map(|site| site.domain.clone())
-        .collect();
+      let runtime_sites = usage
+        .remove(&runtime_root.join("php").join(&version))
+        .unwrap_or_default();
       Ok(PhpRuntimeInfo {
         active: global_version.as_deref() == Some(&version),
         version,
@@ -3623,13 +3541,18 @@ fn php_series(version: &str) -> Result<String> {
   Ok(format!("{}.{}", parts[0], parts[1]))
 }
 
+//2026.12.29 by codex, keep catalog and local PHP installs on the same series policy.
+fn php_series_supported(platform: &str, series: &str) -> bool {
+  match platform {
+    "windows" => series.parse::<PhpVersion>().is_ok(),
+    "macos" => matches!(series, "7.4" | "8.2" | "8.3" | "8.4" | "8.5"),
+    _ => false,
+  }
+}
+
 fn online_runtime_supported(name: &str, platform: &str, version: &str) -> bool {
   match (name, platform) {
-    ("php", "windows") => php_series(version)
-      .ok()
-      .and_then(|series| series.parse::<PhpVersion>().ok())
-      .is_some(),
-    ("php", "macos") => matches!(version, "8.4.24" | "8.5.10"),
+    ("php", _) => php_series(version).is_ok_and(|series| php_series_supported(platform, &series)),
     ("mariadb" | "node", "windows" | "macos") => {
       let parts = version.split('.').collect::<Vec<_>>();
       parts.len() == 3 && parts.iter().all(|part| part.parse::<u16>().is_ok())
@@ -3643,12 +3566,7 @@ fn validate_php_release(release: &RuntimeRelease, artifact: &std::path::Path) ->
     bail!("Runtime package must contain PHP, got {}", release.name);
   }
   let series = php_series(&release.version)?;
-  let supported = if release.platform == "windows" {
-    series.parse::<PhpVersion>().is_ok()
-  } else {
-    matches!(series.as_str(), "7.4" | "8.2" | "8.3" | "8.4" | "8.5")
-  };
-  if !supported {
+  if !php_series_supported(&release.platform, &series) {
     bail!("unsupported PHP Runtime series: {series}");
   }
   validate_release_target(release, artifact)
@@ -3748,7 +3666,7 @@ mod tests {
           mariadb: 3306,
         },
       )),
-      lan_share: Mutex::new(LanShareState::new(8080)),
+      lan_share: Mutex::new(LanShareState::new()),
       proxy_manager: Mutex::new(ProxyManager::new(Vec::new()).unwrap()),
       runtime_updates: RuntimeUpdateManager::default(),
       shutdown: Arc::new(Notify::new()),
@@ -3765,6 +3683,47 @@ mod tests {
       std::task::Poll::Ready(())
     })
     .await;
+  }
+
+  #[tokio::test]
+  async fn retired_lan_share_requests_never_open_a_listener() {
+    let (root, state) = isolated_agent_state();
+    let site = Site {
+      id: Uuid::new_v4(),
+      name: "ERP".to_owned(),
+      domain: "erp.test".to_owned(),
+      project_path: root.clone(),
+      document_root: root.clone(),
+      php_version: None,
+      enabled: true,
+      secured: false,
+      upstream_response_timeout_seconds: 120,
+    };
+    state.sites.lock().await.insert(&site).unwrap();
+    for site_id in [site.id, Uuid::new_v4()] {
+      for port in [80, 18080] {
+        let response = handle_request(AgentRequest::StartLanShare { site_id, port }, &state).await;
+        assert!(matches!(
+          response,
+          AgentResponse::Error { code, message }
+            if code == "lan_share_removed" && message == "LAN Site Share is no longer available"
+        ));
+        let share = state.lan_share.lock().await;
+        assert!(share.server.is_none());
+        assert!(share.info().is_none());
+      }
+    }
+    for request in [
+      AgentRequest::GetLanShare,
+      AgentRequest::StopLanShareSite { site_id: site.id },
+      AgentRequest::StopLanShare,
+    ] {
+      assert!(matches!(
+        handle_request(request, &state).await,
+        AgentResponse::LanShare(None)
+      ));
+    }
+    std::fs::remove_dir_all(root).unwrap();
   }
 
   #[cfg(unix)]
@@ -3818,6 +3777,129 @@ mod tests {
       writes, 0,
       "unchanged Site Home scans must not rewrite persisted rows"
     );
+  }
+
+  #[test]
+  fn reinstalling_an_older_php_patch_checks_its_own_service() {
+    let (root, state) = isolated_agent_state();
+    let runtimes = &state.paths.runtimes;
+    for version in ["8.4.27", "8.4.29"] {
+      let binary = php_runtime_binary(runtimes, version);
+      std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+      std::fs::write(binary, "fixture").unwrap();
+    }
+    let service = |v: &str| php_install_service_version(runtimes, v.parse().unwrap()).to_string();
+    assert_eq!(service("8.4.27"), "8.4.27");
+    assert_eq!(service("8.4.29"), "8.4");
+    drop(state);
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  #[tokio::test]
+  async fn only_the_selected_php_patch_counts_sites_and_unused_patches_can_be_removed() {
+    let (root, state) = isolated_agent_state();
+    let runtimes = &state.paths.runtimes;
+    for version in ["8.2.9", "8.2.33", "8.2.35", "8.2.37"] {
+      let binary = php_runtime_binary(runtimes, version);
+      std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+      std::fs::write(binary, "fixture").unwrap();
+    }
+    std::fs::create_dir_all(runtimes.join("php/8.2.99")).unwrap();
+    set_active_version(runtimes, "php", "8.2.35").unwrap();
+    let site = create_site(SiteInput {
+      name: Some("patch".to_owned()),
+      domain: Some("patch.test".to_owned()),
+      project_path: root.clone(),
+      document_root: None,
+      php_version: Some("8.2".parse().unwrap()),
+      upstream_response_timeout_seconds: None,
+    })
+    .unwrap();
+    state.sites.lock().await.insert(&site).unwrap();
+    let installed = php_runtime_state(&state).await.unwrap().installed;
+    assert_eq!(installed.len(), 4);
+    for runtime in installed {
+      assert_eq!(runtime.active, runtime.version == "8.2.35");
+      if runtime.version == "8.2.37" {
+        assert_eq!(runtime.sites, ["patch.test"]);
+      } else {
+        assert!(runtime.sites.is_empty(), "{}", runtime.version);
+      }
+    }
+    let remove = |version: &str| {
+      handle_request(
+        AgentRequest::RemovePhpRuntime {
+          version: version.to_owned(),
+        },
+        &state,
+      )
+    };
+    assert!(matches!(
+      remove("8.2.33").await,
+      AgentResponse::PhpRuntimeRemoved(_)
+    ));
+    assert!(!runtimes.join("php/8.2.33").exists());
+    assert!(
+      matches!(remove("8.2.35").await, AgentResponse::Error { code, .. } if code == "runtime_remove_failed")
+    );
+    assert!(
+      matches!(remove("8.2.37").await, AgentResponse::Error { code, .. } if code == "runtime_in_use")
+    );
+    for version in ["8.2.35", "8.2.37"] {
+      assert!(php_runtime_binary(runtimes, version).is_file());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+  }
+
+  #[tokio::test]
+  async fn pinned_sites_protect_only_their_patch_and_reject_a_missing_target() {
+    let (root, state) = isolated_agent_state();
+    for version in ["8.2.33", "8.2.35", "8.2.37"] {
+      let binary = php_runtime_binary(&state.paths.runtimes, version);
+      std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+      std::fs::write(binary, "fixture").unwrap();
+    }
+    for (domain, version) in [("old.test", "8.2.33"), ("latest.test", "8.2")] {
+      let site = create_site(SiteInput {
+        name: Some(domain.into()),
+        domain: Some(domain.into()),
+        project_path: root.clone(),
+        document_root: None,
+        php_version: Some(version.parse().unwrap()),
+        upstream_response_timeout_seconds: None,
+      })
+      .unwrap();
+      state.sites.lock().await.insert(&site).unwrap();
+    }
+    let sites = state.sites.lock().await.list().unwrap();
+    let id = sites
+      .iter()
+      .find(|site| site.domain == "old.test")
+      .unwrap()
+      .id;
+    let result = handle_request(
+      AgentRequest::SetSitePhp {
+        site_id: id,
+        php_version: Some("8.2.34".parse().unwrap()),
+      },
+      &state,
+    )
+    .await;
+    assert!(matches!(result, AgentResponse::Error {code, ..} if code == "site_php_switch_failed"));
+    assert_eq!(state.sites.lock().await.list().unwrap(), sites);
+    let installed = php_runtime_state(&state).await.unwrap().installed;
+    assert_eq!(installed[0].sites, ["latest.test"]);
+    assert!(installed[1].sites.is_empty());
+    assert_eq!(installed[2].sites, ["old.test"]);
+    let result = handle_request(
+      AgentRequest::RemovePhpRuntime {
+        version: "8.2.33".into(),
+      },
+      &state,
+    )
+    .await;
+    assert!(matches!(result, AgentResponse::Error {code, ..} if code == "runtime_in_use"));
+    std::fs::remove_dir_all(root).unwrap();
   }
 
   #[tokio::test]
@@ -4389,7 +4471,7 @@ mod tests {
           mariadb: 3306,
         },
       )),
-      lan_share: Mutex::new(LanShareState::new(8080)),
+      lan_share: Mutex::new(LanShareState::new()),
       proxy_manager: Mutex::new(ProxyManager::new(Vec::new()).unwrap()),
       runtime_updates: RuntimeUpdateManager::default(),
       shutdown: Arc::new(Notify::new()),
@@ -4582,7 +4664,7 @@ mod tests {
             mariadb: 3306,
           },
         )),
-        lan_share: Mutex::new(LanShareState::new(8080)),
+        lan_share: Mutex::new(LanShareState::new()),
         proxy_manager: Mutex::new(ProxyManager::new(Vec::new()).unwrap()),
         runtime_updates: RuntimeUpdateManager::default(),
         shutdown: Arc::new(Notify::new()),
@@ -4674,7 +4756,7 @@ mod tests {
           mariadb: 3306,
         },
       )),
-      lan_share: Mutex::new(LanShareState::new(8080)),
+      lan_share: Mutex::new(LanShareState::new()),
       proxy_manager: Mutex::new(ProxyManager::new(Vec::new()).unwrap()),
       runtime_updates: RuntimeUpdateManager::default(),
       shutdown: Arc::new(Notify::new()),
@@ -5017,7 +5099,7 @@ mod tests {
     .await
     .unwrap();
     let address = server.local_addr();
-    let mut state = LanShareState::new(8080);
+    let mut state = LanShareState::new();
     state.server = Some(server);
     state.info = Some(LanShareInfo {
       host: "127.0.0.1".to_owned(),
@@ -5069,7 +5151,7 @@ mod tests {
 
   #[tokio::test]
   async fn clears_share_info_even_when_stop_fails() {
-    let mut state = LanShareState::new(8080);
+    let mut state = LanShareState::new();
     state.info = Some(LanShareInfo {
       host: "127.0.0.1".to_owned(),
       port: 18080,
@@ -5661,7 +5743,7 @@ mod tests {
   async fn removes_one_shared_site_without_stopping_the_others() {
     let first = Uuid::new_v4();
     let second = Uuid::new_v4();
-    let mut state = LanShareState::new(8080);
+    let mut state = LanShareState::new();
     state.info = Some(LanShareInfo {
       host: "192.168.1.10".to_owned(),
       port: 18080,
@@ -5699,7 +5781,7 @@ mod tests {
   #[tokio::test]
   async fn updates_the_domain_of_an_existing_shared_site() {
     let site_id = Uuid::new_v4();
-    let mut state = LanShareState::new(8080);
+    let mut state = LanShareState::new();
     state.info = Some(LanShareInfo {
       host: "192.168.1.10".to_owned(),
       port: 18080,
@@ -5750,7 +5832,7 @@ mod tests {
           mariadb: 3306,
         },
       )),
-      lan_share: Mutex::new(LanShareState::new(8080)),
+      lan_share: Mutex::new(LanShareState::new()),
       proxy_manager: Mutex::new(ProxyManager::new(Vec::new()).unwrap()),
       runtime_updates: RuntimeUpdateManager::default(),
       shutdown: Arc::new(Notify::new()),
@@ -5898,13 +5980,19 @@ mod tests {
       domain: "erp.test".to_owned(),
       project_path: "/tmp/erp".into(),
       document_root: "/tmp/erp/public".into(),
-      php_version: Some(PhpVersion { major: 8, minor: 2 }),
+      php_version: Some(PhpVersion::new(8, 2)),
       enabled: true,
       secured: false,
       upstream_response_timeout_seconds: 120,
     }];
 
-    let state = build_php_runtime_state(&root, &sites).expect("build Runtime state");
+    let mut services = ServiceSupervisor::new(
+      AppPaths::from_root(root.join("data")),
+      RuntimePaths::from_runtime_root(&root),
+      ServicePorts::system(),
+    );
+    let usage = services.php_runtime_usage(&sites).unwrap();
+    let state = build_php_runtime_state(&root, usage).expect("build Runtime state");
     assert_eq!(state.global_version.as_deref(), Some("8.2.33"));
     assert_eq!(state.installed.len(), 2);
     assert_eq!(state.installed[0].sites, vec!["erp.test"]);
@@ -5974,7 +6062,7 @@ mod tests {
     std::fs::create_dir_all(&root).expect("create fixture");
     let artifact = root.join("runtime.tar.gz");
     std::fs::write(&artifact, "fixture").expect("write artifact");
-    for version in ["8.4.24", "8.5.10"] {
+    for version in ["8.2.37", "8.4.24", "8.4.29", "8.5.10"] {
       let release = RuntimeRelease {
         name: "php".to_owned(),
         version: version.to_owned(),
@@ -5998,6 +6086,23 @@ mod tests {
       validate_php_release(&release, &artifact).expect("accept supported PHP package");
     }
     std::fs::remove_dir_all(root).expect("remove fixture");
+  }
+
+  #[test]
+  fn accepts_macos_php_patch_updates_only_for_supported_series() {
+    for version in ["7.4.33", "8.2.37", "8.3.1", "8.4.29", "8.5.12"] {
+      assert!(
+        online_runtime_supported("php", "macos", version),
+        "{version}"
+      );
+    }
+    for version in ["8.1.1", "8.6.0", "8.2", "8.4.x", "8.4.29RC1", "8.2.37.1"] {
+      assert!(
+        !online_runtime_supported("php", "macos", version),
+        "{version}"
+      );
+    }
+    assert!(!online_runtime_supported("php", "linux", "8.2.37"));
   }
 
   #[test]
@@ -6335,7 +6440,7 @@ mod tests {
           mariadb: 3_306,
         },
       )),
-      lan_share: Mutex::new(LanShareState::new(8_080)),
+      lan_share: Mutex::new(LanShareState::new()),
       proxy_manager: Mutex::new(ProxyManager::new(Vec::new()).expect("create Proxy fixture")),
       runtime_updates: RuntimeUpdateManager::default(),
       shutdown: Arc::new(Notify::new()),
@@ -6500,10 +6605,7 @@ mod tests {
     assert_eq!(sites[1].domain, "site1.test");
     assert_eq!(
       sites[1].document_root,
-      home
-        .join("site1/public")
-        .canonicalize()
-        .expect("resolve public")
+      home.join("site1").canonicalize().expect("resolve project")
     );
     assert!(sites.iter().all(|site| site.domain != "site2.test"));
     assert!(symbolic_link_site_ids(&home, &sites)
@@ -6543,10 +6645,7 @@ mod tests {
     );
     assert_eq!(
       sites[0].document_root,
-      target
-        .join("public")
-        .canonicalize()
-        .expect("resolve linked Site document root")
+      target.canonicalize().expect("resolve linked Site project")
     );
     assert_eq!(
       symbolic_link_site_ids(&home, &sites).expect("derive symbolic link Site IDs"),
@@ -6559,12 +6658,12 @@ mod tests {
   fn preserves_home_site_settings_and_gives_linked_sites_domain_priority() {
     let home = std::env::temp_dir().join(format!("fabdev-site-home-{}", Uuid::new_v4()));
     std::fs::create_dir_all(home.join("erp")).expect("create ERP project");
-    std::fs::create_dir_all(home.join("site1")).expect("create Site project");
+    std::fs::create_dir_all(home.join("site1/public")).expect("create Site project");
     let existing = create_site(SiteInput {
       name: None,
       domain: None,
       project_path: home.join("site1"),
-      document_root: None,
+      document_root: Some(home.join("site1/public")),
       php_version: Some("7.4".parse().expect("parse PHP")),
       upstream_response_timeout_seconds: None,
     })
@@ -6592,6 +6691,7 @@ mod tests {
     assert_eq!(sites.len(), 1);
     assert_eq!(sites[0].id, existing.id);
     assert_eq!(sites[0].php_version, existing.php_version);
+    assert_eq!(sites[0].document_root, existing.document_root);
     assert_eq!(sites[0].domain, "site1.test");
     std::fs::remove_dir_all(home).expect("remove Site Home fixture");
   }

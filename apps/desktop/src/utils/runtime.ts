@@ -52,58 +52,40 @@ export function buildCatalogRuntimeRows(
   installed: PhpRuntimeInfo[],
   artifacts: RuntimeUpdateArtifact[]
 ): CatalogRuntimeRow[] {
-  const latestArtifactBySeries = new Map<string, RuntimeUpdateArtifact>()
+  //2026.12.29 by codex, keep each catalog patch installable even when a sibling is installed.
+  const rows: CatalogRuntimeRow[] = installed.map((runtime) => ({
+    series: runtime.series, version: runtime.version, runtime, artifact: null, state: 'installed'
+  }))
+  const byVersion = new Map(rows.map((row) => [row.version, row]))
+  const latestInstalled = new Map<string, string>()
+  for (const { version, series } of installed) {
+    const latest = latestInstalled.get(series)
+    if (!latest || compareRuntimeVersions(version, latest) > 0) {
+      latestInstalled.set(series, version)
+    }
+  }
   for (const artifact of artifacts) {
-    if (artifact.name !== 'php') {
+    if (artifact.name !== 'php') continue
+    const { version } = artifact
+    const series = phpSeriesFromVersion(version)
+    if (!series) continue
+    const existing = byVersion.get(version)
+    if (existing) {
+      if (existing.runtime && artifact.packageUpdateAvailable) {
+        existing.artifact = artifact
+        existing.state = 'update-available'
+      }
       continue
     }
-    const series = phpSeriesFromVersion(artifact.version)
-    if (!series) {
-      continue
+    const latest = latestInstalled.get(series)
+    const row: CatalogRuntimeRow = {
+      series, version, runtime: null, artifact,
+      state: latest && compareRuntimeVersions(version, latest) > 0
+        ? 'update-available'
+        : 'not-installed'
     }
-    const current = latestArtifactBySeries.get(series)
-    if (!current || compareRuntimeVersions(artifact.version, current.version) > 0) {
-      latestArtifactBySeries.set(series, artifact)
-    }
-  }
-
-  const latestInstalledBySeries = new Map<string, PhpRuntimeInfo>()
-  for (const runtime of installed) {
-    const current = latestInstalledBySeries.get(runtime.series)
-    if (!current || compareRuntimeVersions(runtime.version, current.version) > 0) {
-      latestInstalledBySeries.set(runtime.series, runtime)
-    }
-  }
-
-  const rows = installed.map<CatalogRuntimeRow>((runtime) => {
-    const latestInstalled = latestInstalledBySeries.get(runtime.series)
-    const artifact = latestArtifactBySeries.get(runtime.series)
-    const updateArtifact = latestInstalled?.version === runtime.version
-      && artifact
-      && (compareRuntimeVersions(artifact.version, runtime.version) > 0
-        || (artifact.version === runtime.version && artifact.packageUpdateAvailable))
-      ? artifact
-      : null
-    return {
-      series: runtime.series,
-      version: runtime.version,
-      runtime,
-      artifact: updateArtifact,
-      state: updateArtifact ? 'update-available' : 'installed'
-    }
-  })
-
-  for (const [series, artifact] of latestArtifactBySeries) {
-    if (latestInstalledBySeries.has(series)) {
-      continue
-    }
-    rows.push({
-      series,
-      version: artifact.version,
-      runtime: null,
-      artifact,
-      state: 'not-installed'
-    })
+    rows.push(row)
+    byVersion.set(version, row)
   }
 
   return rows.sort((left, right) => {

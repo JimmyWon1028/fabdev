@@ -53,6 +53,26 @@ afterEach(() => {
 })
 
 describe('Runtime download lifecycle', () => {
+  it('clears stale update and progress state for the removed PHP patch only', async () => {
+    const store = useAppStore()
+    const older = { ...artifact(), installed: true, packageUpdateAvailable: true }
+    const newer = { ...older, version: '8.2.37' }
+    store.runtimeUpdateCheck = { ...catalog.payload, artifacts: [older, newer] }
+    const payload = { installed: [], globalVersion: null }
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(response(operation('php', 'completed')))
+      .mockResolvedValueOnce({ type: 'phpRuntimes', payload })
+      .mockResolvedValueOnce({ type: 'phpRuntimeRemoved', payload })
+
+    await store.installDownloadedRuntime('php')
+    expect(older.packageUpdateAvailable).toBe(false)
+    expect(store.runtimeOperationFor(older)?.status).toBe('completed')
+    await store.removePhpRuntime(older.version)
+    expect(older.installed).toBe(false)
+    expect(store.runtimeOperationFor(older)).toBeNull()
+    expect(newer).toMatchObject({ installed: true, packageUpdateAvailable: true })
+  })
+
   it('continues polling without a page and keeps verified downloads after catalog refresh', async () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce(response(operation()))

@@ -8,7 +8,7 @@ use rcgen::{
 };
 use sha2::{Digest, Sha256};
 
-const CA_COMMON_NAME: &str = "fabDev Local Development CA";
+pub(super) const CA_COMMON_NAME: &str = "fabDev Local Development CA";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LocalSiteCertificate {
@@ -59,6 +59,8 @@ pub fn ensure_local_ca(paths: &AppPaths) -> Result<LocalCaInfo> {
     &fingerprint_path,
     format!("{fingerprint_sha256}\n").as_bytes(),
   )?;
+  #[cfg(windows)]
+  fabdev_platform::php_trust::rotate(&paths.services.join("php"), &certificate.pem())?;
 
   Ok(LocalCaInfo {
     certificate_path,

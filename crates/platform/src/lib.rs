@@ -3,6 +3,8 @@ use std::path::Path;
 use async_trait::async_trait;
 use thiserror::Error;
 
+#[cfg(windows)]
+pub mod php_trust;
 mod terminal_node;
 mod terminal_php;
 
