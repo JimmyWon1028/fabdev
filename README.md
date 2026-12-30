@@ -48,9 +48,18 @@ This creates an ad-hoc signed App for local testing. A future Signed Distributio
 
 ### Current release status
 
-[fabDev 0.1.34](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.34) is the latest stable release. The Windows 11 x64 installer and the [macOS 13+ ARM64 Community DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.34/fabDev-Community-0.1.34-macos-arm64.dmg) were built from the same tag. Sites shows the PHP version in use and lets you select an installed patch for each site. Agent Protocol is `45`.
+[fabDev 0.1.35](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.35) was released for Windows and macOS on December 30, 2026. The Agent Protocol remains at `45`.
 
-The [Windows CI build](https://github.com/JimmyWon1028/fabdev/actions/runs/52526254778) passed owner testing. The Windows installer is unchanged. On macOS, 569 tests and lint passed, with seven Rust tests skipped. All seven public assets were downloaded and verified. The DMG SHA-256 is `ab5697c4a01456742b86633b508500108198a0b10ae586ac96c82ed8c8660053`.
+After a PHP download reaches 100% and you confirm installation, the version card shows that installation and health checks are in progress. A completion message replaces the progress bar only after installation succeeds. Cancelled and failed operations never show a success message.
+
+| Platform | Download | SHA-256 |
+| --- | --- | --- |
+| Windows 11 x64 | [Setup (.exe)](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/fabDev-Community-0.1.35-windows-x64-setup.exe) | `2e9f6354069833b638186b2d0da61266a73c74a0365cedd1d2eec62caa0862b1` |
+| macOS 13+ ARM64 | [Community DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/fabDev-Community-0.1.35-macos-arm64.dmg) | `d5eef9bba2ba02074dbb0f4c6d718c0344de083cbca5f605ff160ab9e889efd5` |
+
+Verify the [SHA-256 checksums](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/SHA256SUMS) and quit fabDev before updating. On both platforms, fabDev 0.1.34 detects this update through the public feed.
+
+[Windows CI](https://github.com/JimmyWon1028/fabdev/actions/runs/52739791581) passed. Locally, 573 tests passed and 7 Rust tests were skipped. Lint also passed. The installation and update procedures were unchanged, so previous manual acceptance results still apply. All seven public assets were downloaded anonymously and verified.
 
 ## Unsigned Community Build
 
@@ -60,11 +69,13 @@ Build the Community DMG without an Apple Developer ID:
 pnpm run build:community:macos
 ```
 
-The output is written to `artifacts/fabDev-Community-<version>-macos-arm64.dmg` with a matching `.sha256` file. The macOS Community DMG is now v0.1.34 and bundles PHP 7.4.33, PHP 8.2.35, Nginx 1.30.4, and dnsmasq 2.93, along with the single `demo.test` example and double-clickable install and removal tools. PHP 8.4.29/8.5.12, MariaDB 12.3.2, and Node.js 20/24 are optional Runtime Packages published independently by [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes). They must be installed separately from the dashboard and are not included in the App Release. Bundled PHP uses the currently approved settings as the initial `php.ini`, with both `upload_max_filesize` and `post_max_size` set to 64M. On first launch, fabDev generates the correct Runtime, Log, and Session paths for the current user and does not retain absolute paths from the build machine. Local candidate packages and GitHub Actions Release Assets are subject to release integrity validation.
+The output is written to `artifacts/fabDev-Community-<version>-macos-arm64.dmg` with a matching `.sha256` file. The macOS Community DMG is now v0.1.35 and bundles PHP 7.4.33, PHP 8.2.35, Nginx 1.30.4, and dnsmasq 2.93, along with the single `demo.test` example and double-clickable install and removal tools. PHP 8.4.29/8.5.12, MariaDB 12.3.2, and Node.js 20/24 are optional Runtime Packages published independently by [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes). They must be installed separately from the dashboard and are not included in the App Release. Bundled PHP uses the currently approved settings as the initial `php.ini`, with both `upload_max_filesize` and `post_max_size` set to 64M. On first launch, fabDev generates the correct Runtime, Log, and Session paths for the current user and does not retain absolute paths from the build machine. Local candidate packages and GitHub Actions Release Assets are subject to release integrity validation.
 
 The Community installer verifies `SHA256SUMS` inside the DMG before requesting administrator access once to install `/Applications/fabDev.app` and the fixed-function LaunchDaemon. Updates preserve Sites, runtimes, and `php.ini`. The removal tool preserves data by default and moves it to Trash only after an additional user confirmation. Full instructions are available in [`distribution/macos/community/INSTALL.zh-TW.md`](distribution/macos/community/INSTALL.zh-TW.md).
 
-Public App downloads are available from [fabdev GitHub Releases](https://github.com/JimmyWon1028/fabdev/releases). Windows x64 and macOS ARM64 are both at `v0.1.34`. Starting with `v0.1.21`, App and Runtime releases are separate. With Connect retired in `v0.1.32`, App Releases contain only App installers, App Manifests, and SHA-256 files. Runtime Catalogs and Packages are managed independently through [fabdev-runtimes Releases](https://github.com/JimmyWon1028/fabdev-runtimes/releases). See [`docs/PUBLIC_RELEASE_SPEC.md`](docs/PUBLIC_RELEASE_SPEC.md) for Stable versioning, Asset names, Manifests, SHA-256, Draft/Publish, same-version platform supplements, and rollback contracts. `pnpm run release:prepare -- ...` only prepares an existing App installer and generates its Manifest and checksums. It does not package or publish anything and rejects Runtime Package input. `.github/workflows/release-draft.yml` accepts only manual dual confirmation and an existing Tag, and can only create or supplement a Draft. Publishing Stable still requires separate, explicit approval from the Repository Owner.
+The [release process](AGENTS.md) uses one tag for Windows x64 and macOS ARM64. Once a release is requested, both installers, two update manifests and three checksum files go into a single draft. After all seven assets are downloaded and verified, the draft is published as Latest for both platforms. Optional runtimes are released independently through [fabdev-runtimes](https://github.com/JimmyWon1028/fabdev-runtimes/releases).
+
+See the [public release specification](docs/PUBLIC_RELEASE_SPEC.md) for file names, manifests and checksums. `pnpm run release:prepare -- ...` generates manifests and checksums from existing installers. The [draft workflow](.github/workflows/release-draft.yml) requires an existing tag and two manual confirmation inputs. It handles drafts only.
 
 Public distribution is split across two repositories with independent version lifecycles:
 

@@ -1,7 +1,17 @@
 # fabDev 穩定基線與 Roadmap
 
-> 更新日期：2026-12-29
-> 目前階段：[fabDev 0.1.34](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.34) 已提供 Windows 11 x64 與 macOS 13+ ARM64，Agent Protocol 為 `45`。選裝 Runtime 由 [fabdev-runtimes 的 catalog-v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 獨立管理。
+> 更新日期：2026-12-30
+> 目前階段：[fabDev 0.1.35](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.35) 已提供 Windows 11 x64 與 macOS 13+ ARM64，Agent Protocol 為 `45`。選裝 Runtime 由 [fabdev-runtimes 的 catalog-v7](https://github.com/JimmyWon1028/fabdev-runtimes/releases/tag/catalog-v7) 獨立管理。
+
+## 2026-12-30 fabDev 0.1.35
+
+- Windows 11 x64 與 macOS 13+ ARM64 於 19:43:53（Asia/Taipei）同步發布。Release ID `503837464`，Annotated Tag `v0.1.35` 指向 [1053562](https://github.com/JimmyWon1028/fabdev/commit/10535624460a900b4239d9f73acee5eafd0e62f8)。依 [AGENTS.md](../AGENTS.md)，收到發布指示後，兩平台安裝包在同一份草稿完成驗證即一起發布為 Latest。
+- PHP 下載完成並確認安裝後，版本卡片顯示安裝與健康檢查進度。成功後在同一張卡片顯示安裝完成，取消或失敗不會顯示成功。Repository Owner 已回報功能測試通過。
+- Desktop 186、Release 26、Rust 351、Helper 10 項測試通過，另略過 7 項 Rust 測試。前端建置、lint、差異檢查及 [Windows CI](https://github.com/JimmyWon1028/fabdev/actions/runs/52739791581) 通過。安裝與更新程序未變，沿用先前人工驗收，未重跑安裝或移除。Runtime Catalog v7 的 23 個套件通過本版清單驗證，未修改選裝 Runtime。
+- [Windows Setup](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/fabDev-Community-0.1.35-windows-x64-setup.exe) 為 50,096,139 bytes，SHA-256 `2e9f6354069833b638186b2d0da61266a73c74a0365cedd1d2eec62caa0862b1`。使用 CI Artifact `18237535329`，通過 NSIS 內容、版本與 x64 執行檔檢查。
+- [macOS DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/fabDev-Community-0.1.35-macos-arm64.dmg) 為 116,658,151 bytes，SHA-256 `d5eef9bba2ba02074dbb0f4c6d718c0344de083cbca5f605ff160ab9e889efd5`。通過映像、28 份內部校驗、ad-hoc 簽章、ARM64 與版本檢查。四個內建 Runtime 與 0.1.34 DMG 逐位元相同。
+- 草稿與公開下載的七個附件共 166,757,568 bytes，逐一核對 GitHub digest、大小、檔案內容、個別與總 SHA-256。Latest 的兩份 Manifest 逐位元相同，僅列 Windows x64 與 macOS ARM64。
+- 使用本版 `fabdev-updater` 查詢公開更新清單，分別指定 Windows x64 與 macOS ARM64。兩者以 `0.1.34` 查詢均取得對應的 `0.1.35` 安裝包，以 `0.1.35` 查詢均回報已是最新版。發布後沒有殘留草稿。
 
 ## 2026-12-29 fabDev 0.1.34 補齊 macOS ARM64
 
@@ -569,7 +579,8 @@ fabDev Desktop Community `v0.1.32` 已完成 Windows-first Publish 與同版 mac
 
 ## 驗證邊界
 
-- 目前公開 Stable Manifest 為 `0.1.27`，同時且只提供 Windows x64 與 macOS ARM64 Installer。Windows 已完成封裝版 App 內 `0.1.2 → 0.1.3`、`0.1.11 → 0.1.12` 更新驗收、0.1.12 舊 launcher 失敗重現與 0.1.14 手動覆蓋驗收、0.1.15 VC Runtime prerequisite 與 Proxy 連線 VM 驗收、0.1.17 Managed MariaDB 刪除／半成品復原實機 Gate、0.1.20 安裝語言／單一實例／版本 Gate，以及 `0.1.25`、`0.1.26`、`0.1.27` Repository Owner 實機 Gate；0.1.14 新 launcher 發起後續版本更新與下載中途取消尚未執行完整 VM UI 補測。macOS 已完成 `0.1.1 → 0.1.3` 與 `0.1.3 → 0.1.12` 覆蓋更新；`0.1.25`、`0.1.26`、`0.1.27` 因安裝程序未變，依既定規則只做重新打包、映像與封裝內容驗證，不重跑人工生命週期測試。
+- 目前公開 Stable Manifest 為 `0.1.35`，只列 Windows x64 與 macOS ARM64 兩個安裝包。
+- 歷次實機驗收中，Windows 已完成封裝版 App 內 `0.1.2 → 0.1.3`、`0.1.11 → 0.1.12` 更新驗收、0.1.12 舊 launcher 失敗重現與 0.1.14 手動覆蓋驗收、0.1.15 VC Runtime prerequisite 與 Proxy 連線 VM 驗收、0.1.17 Managed MariaDB 刪除／半成品復原實機 Gate、0.1.20 安裝語言／單一實例／版本 Gate，以及 `0.1.25`、`0.1.26`、`0.1.27` Repository Owner 實機 Gate；0.1.14 新 launcher 發起後續版本更新與下載中途取消尚未執行完整 VM UI 補測。macOS 已完成 `0.1.1 → 0.1.3` 與 `0.1.3 → 0.1.12` 覆蓋更新；`0.1.25`、`0.1.26`、`0.1.27` 因安裝程序未變，依既定規則只做重新打包、映像與封裝內容驗證，不重跑人工生命週期測試。
 - 更新失敗與重試由 Updater 聚焦測試覆蓋；公開 Release 的成功下載與覆蓋流程已實測，但不會為了製造故障而修改已發布 Asset 或 Stable Manifest。
 - `fabdev-updater` 已通過 `x86_64-pc-windows-msvc` 交叉編譯；完整 Desktop 的 Windows 本機交叉檢查停在既有 bundled SQLite C 建置缺少 MSVC `stdlib.h`，需由 Windows MSVC GitHub Actions 或實機環境驗證，並非 Updater Rust 程式錯誤。
 - `v0.1.0` 的首次 Site Home、App 選單 Quit 與舊 CA 清理三項阻擋問題，已由 `v0.1.1` Draft 在恢復至 fabDev 未安裝基線的 Mac 完成首次安裝、覆蓋更新與完整移除回歸。

@@ -48,9 +48,18 @@ open target/debug/bundle/macos/fabDev.app
 
 ### 目前發布狀態
 
-[fabDev 0.1.34](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.34) 為目前的 Latest Stable。同一標籤提供 Windows 11 x64 安裝包與 [macOS 13+ ARM64 Community DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.34/fabDev-Community-0.1.34-macos-arm64.dmg)。Sites 顯示實際使用的完整 PHP 版本，可逐站指定已安裝的版本。Agent Protocol 為 `45`。
+[fabDev 0.1.35](https://github.com/JimmyWon1028/fabdev/releases/tag/v0.1.35) 於 2026-12-30 同步發布 Windows 與 macOS 版本，Agent Protocol 維持 `45`。
 
-[Windows CI](https://github.com/JimmyWon1028/fabdev/actions/runs/52526254778) 與 Windows 實機驗收通過，Windows 安裝包維持原檔。macOS 建置通過 569 項測試與 lint，另略過 7 項 Rust 測試。全部 7 個附件均已匿名下載驗證。DMG 的 SHA-256 為 `ab5697c4a01456742b86633b508500108198a0b10ae586ac96c82ed8c8660053`。
+PHP 下載到 100% 後，確認安裝即可在該版本的卡片上看到「安裝與健康檢查中」。安裝成功後，進度條會換成「安裝完成」。取消或失敗時不會顯示完成。
+
+| 平台 | 下載 | SHA-256 |
+| --- | --- | --- |
+| Windows 11 x64 | [安裝程式 (.exe)](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/fabDev-Community-0.1.35-windows-x64-setup.exe) | `2e9f6354069833b638186b2d0da61266a73c74a0365cedd1d2eec62caa0862b1` |
+| macOS 13+ ARM64 | [Community DMG](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/fabDev-Community-0.1.35-macos-arm64.dmg) | `d5eef9bba2ba02074dbb0f4c6d718c0344de083cbca5f605ff160ab9e889efd5` |
+
+更新前請先核對 [SHA-256](https://github.com/JimmyWon1028/fabdev/releases/download/v0.1.35/SHA256SUMS)，再完整退出 fabDev。兩平台均已透過公開更新清單確認可從 0.1.34 找到本版。
+
+[Windows CI](https://github.com/JimmyWon1028/fabdev/actions/runs/52739791581) 通過。本機 573 項自動測試與 lint 通過，另略過 7 項 Rust 測試。安裝與更新程序未變，沿用先前的實機驗收結果。七個公開附件均已匿名下載並核對。
 
 ## Unsigned Community Build
 
@@ -60,11 +69,13 @@ open target/debug/bundle/macos/fabDev.app
 pnpm run build:community:macos
 ```
 
-產物位於 `artifacts/fabDev-Community-<version>-macos-arm64.dmg`，並附有同名 `.sha256`。目前 macOS Community DMG 為 v0.1.34，內建 PHP 7.4.33、PHP 8.2.35、Nginx 1.30.4 與 dnsmasq 2.93，另包含唯一的 `demo.test` 範例及可雙擊的安裝與移除程序。PHP 8.4.29／8.5.12、MariaDB 12.3.2 與 Node.js 20／24 是由 [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) 獨立發布的選裝 Runtime Package，需由主控台另外安裝，不放入 App Release。內建 PHP 以目前確認的設定作為初始 `php.ini`，其中 `upload_max_filesize` 與 `post_max_size` 均為 64M；首次啟動會依使用者目錄產生正確的 Runtime、Log 與 Session 路徑，不包含建置電腦的絕對路徑。本機候選包與 GitHub Actions Release Assets 都會依發布流程完成完整性驗證。
+產物位於 `artifacts/fabDev-Community-<version>-macos-arm64.dmg`，並附有同名 `.sha256`。目前 macOS Community DMG 為 v0.1.35，內建 PHP 7.4.33、PHP 8.2.35、Nginx 1.30.4 與 dnsmasq 2.93，另包含唯一的 `demo.test` 範例及可雙擊的安裝與移除程序。PHP 8.4.29／8.5.12、MariaDB 12.3.2 與 Node.js 20／24 是由 [`fabdev-runtimes`](https://github.com/JimmyWon1028/fabdev-runtimes) 獨立發布的選裝 Runtime Package，需由主控台另外安裝，不放入 App Release。內建 PHP 以目前確認的設定作為初始 `php.ini`，其中 `upload_max_filesize` 與 `post_max_size` 均為 64M；首次啟動會依使用者目錄產生正確的 Runtime、Log 與 Session 路徑，不包含建置電腦的絕對路徑。本機候選包與 GitHub Actions Release Assets 都會依發布流程完成完整性驗證。
 
 Community 安裝程式會驗證 DMG 內的 `SHA256SUMS`，再要求一次管理員權限安裝 `/Applications/fabDev.app` 與固定功能的 LaunchDaemon。更新會保留 Sites、Runtime 與 `php.ini`；移除程序預設保留資料，只有使用者再次確認才會把資料移到垃圾桶。完整操作說明在 [`distribution/macos/community/INSTALL.zh-TW.md`](distribution/macos/community/INSTALL.zh-TW.md)。
 
-App 公開下載使用 [fabdev GitHub Releases](https://github.com/JimmyWon1028/fabdev/releases)；Windows x64 與 macOS ARM64 均為 `v0.1.34`。`v0.1.21` 起 App 與 Runtime 分離；`v0.1.32` 取消 Connect 後，App Release 只提供 App Installer、App Manifest 與 SHA-256；Runtime Catalog 與 Package 改由 [fabdev-runtimes Releases](https://github.com/JimmyWon1028/fabdev-runtimes/releases) 獨立管理。Stable 版的版本、Asset 命名、Manifest、SHA-256、Draft／Publish、同版平台補齊與回復契約見 [`docs/PUBLIC_RELEASE_SPEC.md`](docs/PUBLIC_RELEASE_SPEC.md)。`pnpm run release:prepare -- ...` 只整理已存在的 App 安裝包並產生 Manifest／Checksum，不會觸發打包或發布，也拒絕 Runtime Package 輸入。`.github/workflows/release-draft.yml` 只接受手動雙重確認與既有 Tag，且只能建立或補齊 Draft；Stable Publish 仍需 Repository Owner 另行明確核准。
+依照 [發布流程](AGENTS.md)，Windows x64 與 macOS ARM64 使用同一個版本標籤。收到發布指示後，兩個安裝包、兩份更新清單與三份校驗檔會放入同一份草稿，回下載驗證通過後一次發布為 Latest。選裝 Runtime 由 [fabdev-runtimes](https://github.com/JimmyWon1028/fabdev-runtimes/releases) 獨立發布。
+
+檔名、更新清單與校驗規格見 [公開發布規格](docs/PUBLIC_RELEASE_SPEC.md)。`pnpm run release:prepare -- ...` 會依現有安裝包產生清單與校驗檔。[草稿工作流程](.github/workflows/release-draft.yml) 需指定既有標籤並手動確認兩項輸入，只負責處理草稿。
 
 公開發布分成兩個互不綁定版本的儲存庫：
 
