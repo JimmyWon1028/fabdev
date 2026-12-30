@@ -577,11 +577,23 @@ export const useAppStore = defineStore('fabdev', {
       throw new Error('Agent returned an unexpected response')
     },
     async installDownloadedRuntime(operationId: string) {
-      const response = await sendRequest({
-        type: 'installDownloadedRuntime',
-        payload: { operationId }
-      })
-      if (response.type === 'runtimeUpdateOperation') {
+      //2026.12.30 by codex, the Agent returns only after installation and health checks finish.
+      const previous = this.runtimeUpdateOperations[operationId]
+      const installingPhp = previous?.name === 'php' && previous.status === 'verified'
+      if (installingPhp) {
+        applyRuntimeOperation(this, { ...previous, status: 'installing' })
+      }
+      try {
+        const response = await sendRequest({
+          type: 'installDownloadedRuntime',
+          payload: { operationId }
+        })
+        if (response.type === 'error') {
+          throw new Error(response.payload.message)
+        }
+        if (response.type !== 'runtimeUpdateOperation') {
+          throw new Error('Agent returned an unexpected response')
+        }
         applyRuntimeOperation(this, response.payload)
         if (response.payload.status === 'completed') {
           if (response.payload.name === 'php') {
@@ -600,11 +612,12 @@ export const useAppStore = defineStore('fabdev', {
           }
         }
         return response.payload
+      } catch (error) {
+        if (installingPhp && this.runtimeUpdateOperations[operationId]?.status === 'installing') {
+          applyRuntimeOperation(this, previous)
+        }
+        throw error
       }
-      if (response.type === 'error') {
-        throw new Error(response.payload.message)
-      }
-      throw new Error('Agent returned an unexpected response')
     },
     async installPhpRuntime(artifactPath: string, releasePath: string) {
       const response = await sendRequest({

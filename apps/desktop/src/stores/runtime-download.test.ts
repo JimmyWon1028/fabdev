@@ -2,10 +2,15 @@ import type { AgentResponse, RuntimeUpdateArtifact, RuntimeUpdateOperation } fro
 import { invoke } from '@tauri-apps/api/core'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createSSRApp } from 'vue'
+import { renderToString } from 'vue/server-renderer'
 
+import { setLanguage } from '../utils/i18n'
+import RuntimesView from '../views/RuntimesView.vue'
 import { useAppStore } from './fabdev'
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }))
+vi.mock('vue-router', () => ({ onBeforeRouteLeave: vi.fn() }))
 
 function operation(
   name = 'php',
@@ -48,11 +53,76 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  setLanguage('en')
   vi.clearAllTimers()
   vi.useRealTimers()
 })
 
 describe('Runtime download lifecycle', () => {
+  it('shows PHP installation and completion on the matching card after the download reaches 100%', async () => {
+    setLanguage('zh-TW')
+    const pinia = createPinia()
+    const store = useAppStore(pinia)
+    const php = artifact()
+    const active = { series: '8.2', version: '8.2.37', active: true, sites: [] }
+    store.phpRuntimes = { globalVersion: active.version, installed: [active] }
+    store.runtimeUpdateCheck = { ...catalog.payload, artifacts: [php] }
+    const verified = operation('php', 'verified')
+    store.runtimeUpdateOperations.php = verified
+    const render = () => renderToString(createSSRApp(RuntimesView).use(pinia))
+    const ready = await render()
+    expect(ready).toContain('已驗證，可安裝')
+    expect(ready).not.toContain('安裝完成')
+    let finish!: (result: AgentResponse) => void
+    vi.mocked(invoke)
+      .mockReturnValueOnce(new Promise<AgentResponse>((resolve) => { finish = resolve }))
+      .mockResolvedValueOnce({
+        type: 'phpRuntimes',
+        payload: {
+          globalVersion: active.version,
+          installed: [active, { ...active, version: php.version, active: false }]
+        }
+      })
+
+    const installing = store.installDownloadedRuntime('php')
+    const pending = await render()
+    expect(pending).toContain('安裝與健康檢查中')
+    expect(pending).not.toMatch(/已驗證，可安裝|100%|安裝完成|未安裝|>安裝</)
+    finish(response({ ...verified, status: 'completed' }))
+    await installing
+    const html = await render()
+    const cards = html.match(/<article\b[\s\S]*?<\/article>/g)!
+    expect(cards[0]).toContain('全域版本')
+    expect(cards[0]).not.toContain('安裝完成')
+    expect(cards[1]).toContain('PHP 8.2.33 安裝完成')
+    expect(cards[1]).toContain('已安裝')
+    expect(cards[1]).not.toMatch(/<progress|未安裝|>安裝<|已驗證，可安裝/)
+
+    store.runtimeUpdateCheck.artifacts = [{ ...php, packageUpdateAvailable: true, sha256: 'b'.repeat(64) }]
+    const updated = await render()
+    expect(updated).not.toContain('安裝完成')
+    expect(updated).toContain('有可用更新')
+  })
+
+  it.each(['failed', 'cancelled'] as const)('does not show completion for a %s PHP operation', async (status) => {
+    setLanguage('zh-TW')
+    const pinia = createPinia()
+    const store = useAppStore(pinia)
+    store.runtimeUpdateCheck = { ...catalog.payload, artifacts: [artifact()] }
+    store.runtimeUpdateOperations.php = { ...operation('php', 'verified'), status }
+    const html = await renderToString(createSSRApp(RuntimesView).use(pinia))
+    expect(html).not.toContain('安裝完成')
+    expect(html).toContain('>安裝<')
+  })
+
+  it('keeps a verified PHP package retryable when the install request is rejected', async () => {
+    const store = useAppStore()
+    store.runtimeUpdateOperations.php = operation('php', 'verified')
+    vi.mocked(invoke).mockRejectedValueOnce(new Error('Agent unavailable'))
+    await expect(store.installDownloadedRuntime('php')).rejects.toThrow('Agent unavailable')
+    expect(store.runtimeOperationFor(artifact())?.status).toBe('verified')
+  })
+
   it('clears stale update and progress state for the removed PHP patch only', async () => {
     const store = useAppStore()
     const older = { ...artifact(), installed: true, packageUpdateAvailable: true }

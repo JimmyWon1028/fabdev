@@ -57,9 +57,24 @@ onBeforeRouteLeave(canDiscardSettings)
 const onlineArtifacts = computed(() =>
   store.runtimeUpdateCheck?.artifacts.filter((artifact) => artifact.name === 'php') ?? []
 )
-const catalogRows = computed(() =>
-  buildCatalogRuntimeRows(store.phpRuntimes.installed, onlineArtifacts.value)
-)
+const catalogRows = computed(() => {
+  //2026.12.30 by codex, installed rows lose their install action but still need the matching result.
+  const artifacts = onlineArtifacts.value
+  return buildCatalogRuntimeRows(store.phpRuntimes.installed, artifacts).map((row) => {
+    const artifact = row.artifact ?? artifacts.find((item) => item.version === row.version)
+    const current = artifact ? store.runtimeOperationFor(artifact) : null
+    const completed = current?.status === 'completed'
+      && artifact?.installed === true && !artifact.packageUpdateAvailable
+    const operation = row.artifact && current?.status !== 'completed' ? current : null
+    return {
+      ...row,
+      operation,
+      downloading: !!operation && isRuntimeDownloadActive(operation.status),
+      installing: operation?.status === 'installing',
+      completed
+    }
+  })
+})
 const currentRuntimeTarget = computed(() =>
   formatRuntimeTarget(isWindows ? 'windows' : 'macos', isWindows ? 'x64' : 'arm64')
 )
@@ -189,7 +204,7 @@ async function downloadOnlineRuntime(
 }
 
 async function cancelOnlineDownload(artifact: RuntimeUpdateArtifact) {
-  const operation = operationForArtifact(artifact)
+  const operation = store.runtimeOperationFor(artifact)
   if (!operation || !isRuntimeDownloadActive(operation.status)) {
     return
   }
@@ -229,7 +244,9 @@ async function installOnlineRuntime(
   try {
     const installed = await store.installDownloadedRuntime(operation.operationId)
     if (installed.status === 'completed') {
-      message.value = t('runtimes.onlineInstalled', { version: installed.version })
+      message.value = catalogRows.value.some((row) => row.version === installed.version && row.completed)
+        ? ''
+        : t('runtimes.onlineInstalled', { version: installed.version })
       return true
     } else {
       throw new Error(installed.error ?? t('runtimes.onlineInstallFailed'))
@@ -242,22 +259,8 @@ async function installOnlineRuntime(
   }
 }
 
-function operationForArtifact(artifact: RuntimeUpdateArtifact | null): RuntimeUpdateOperation | null {
-  return store.runtimeOperationFor(artifact)
-}
-
-function operationProgress(artifact: RuntimeUpdateArtifact | null): number {
-  const operation = operationForArtifact(artifact)
-  return operation ? runtimeProgressPercent(operation.bytesDownloaded, operation.totalBytes) : 0
-}
-
-function operationStatusLabel(artifact: RuntimeUpdateArtifact | null): string {
-  const operation = operationForArtifact(artifact)
-  return operation ? t(`runtimes.onlineStatus.${operation.status}`) : ''
-}
-
 async function installOrUpdateOnlineRuntime(artifact: RuntimeUpdateArtifact) {
-  let operation = operationForArtifact(artifact)
+  let operation = store.runtimeOperationFor(artifact)
   if (operation?.status !== 'verified') {
     operation = await downloadOnlineRuntime(artifact)
   }
@@ -537,17 +540,21 @@ async function revealPhpIni() {
                 {{ t('runtimes.onlinePackageSize', { size: formatRuntimeBytes(row.artifact.size) }) }}
               </template>
             </p>
-            <div
-              v-if="operationForArtifact(row.artifact)"
-              class="runtime-row-progress"
-            >
+            <small v-if="row.completed" role="status">
+              {{ t('runtimes.onlineInstalled', { version: row.version }) }}
+            </small>
+            <div v-else-if="row.installing" class="runtime-row-progress" role="status">
+              <progress />
+              <small>{{ t('runtimes.onlineStatus.installing') }}</small>
+            </div>
+            <div v-else-if="row.operation" class="runtime-row-progress">
               <progress
-                :value="operationForArtifact(row.artifact)?.bytesDownloaded ?? 0"
-                :max="operationForArtifact(row.artifact)?.totalBytes || 1"
+                :value="row.operation.bytesDownloaded"
+                :max="row.operation.totalBytes || 1"
               />
               <small>
-                {{ operationStatusLabel(row.artifact) }}
-                · {{ operationProgress(row.artifact) }}%
+                {{ t(`runtimes.onlineStatus.${row.operation.status}`) }}
+                · {{ runtimeProgressPercent(row.operation.bytesDownloaded, row.operation.totalBytes) }}%
               </small>
             </div>
           </div>
@@ -558,7 +565,7 @@ async function revealPhpIni() {
             {{ t('runtimes.globalVersion') }}
           </span>
           <span
-            v-else-if="row.state === 'installed'"
+            v-else-if="row.state === 'installed' || row.completed"
             class="state-pill"
             data-state="installed"
           >
@@ -567,9 +574,9 @@ async function revealPhpIni() {
           <span v-else-if="row.state === 'update-available'" class="state-pill" data-state="warning">
             {{ t('runtimes.updateAvailable') }}
           </span>
-          <span v-else class="state-pill">{{ t('state.notInstalled') }}</span>
+          <span v-else-if="!row.installing" class="state-pill">{{ t('state.notInstalled') }}</span>
           <button
-            v-if="row.artifact && !isRuntimeDownloadActive(operationForArtifact(row.artifact)?.status ?? 'failed')"
+            v-if="row.artifact && !row.downloading && !row.installing && !row.completed"
             class="primary-button"
             :disabled="action !== null"
             @click="installOrUpdateOnlineRuntime(row.artifact)"
@@ -577,7 +584,7 @@ async function revealPhpIni() {
             {{ t(row.state === 'update-available' ? 'runtimes.update' : 'runtimes.install') }}
           </button>
           <button
-            v-if="row.artifact && isRuntimeDownloadActive(operationForArtifact(row.artifact)?.status ?? 'failed')"
+            v-if="row.artifact && row.downloading"
             class="danger-button"
             @click="cancelOnlineDownload(row.artifact)"
           >

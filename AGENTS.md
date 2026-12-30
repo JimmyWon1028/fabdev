@@ -18,10 +18,10 @@ fabDev 是 macOS 優先、最終支援 Windows 的 ERP Web 本機開發工具。
 - `./scripts/build-php-runtime.sh`、`build-nginx-runtime.sh`、`build-dnsmasq-runtime.sh`：從已固定雜湊及簽署金鑰的官方原始碼建立 macOS ARM64 開發封裝。
 
 開發工具使用獨立的 Node.js 24、pnpm 11 與 Rust stable；不得依賴 Herd 的 NVM 或 binary。
-只有使用者明確說「重新打包」時，才能執行 `pnpm run build:community:macos` 或覆蓋 Community DMG；開始、繼續、測試或完成細節都不構成打包授權。
+使用者要求發布 App Release 時，已包含兩平台重新打包及 Publish 授權。非發布工作只有使用者明確說「重新打包」時，才能執行 `pnpm run build:community:macos` 或覆蓋 Community DMG；開始、繼續、測試或完成細節都不構成打包授權。
 macOS Community 發行目前維持既有 Unsigned Community DMG。除非 Repository Owner 明確要求「發行簽章版」，不得加入或變更 Apple Developer ID、notarization、stapling、Hardened Runtime、簽章憑證、CI Secret 或其他簽章／公證設定，也不得為了消除 Gatekeeper 警告擅自修改安裝／移除腳本或 DMG 包裝。GitHub Release 經瀏覽器下載的 DMG 若帶有 quarantine，本機測試只能在 SHA-256 驗證通過後，先退出所有同名舊掛載、只移除該 DMG 的 `com.apple.quarantine`，再重新掛載；這只屬本機檔案 metadata 處理，不得混入 Release Asset 或專案設定。
 
-fabDev App Release 與線上 Runtime Distribution 自 `v0.1.21` 起完全分離。`JimmyWon1028/fabdev` 的 App Release 只包含 Windows／macOS App Installer、fabDev Connect、App Manifest 及 checksum；不得加入、重建、複製或上傳線上 PHP、MariaDB、Node.js Runtime Package、Runtime Catalog 或 Runtime `.tar.gz`。選裝 Runtime Package 與 Catalog 只由獨立的 `JimmyWon1028/fabdev-runtimes` 管理，使用自己的 Catalog sequence、最低相容版本與發布生命週期，不跟隨 App SemVer 或 App Tag。一般 App／Agent／Desktop 功能修正及 App 進版不構成 Runtime 重新打包、Catalog 更新或 Runtime Release 授權；只有 Runtime 內容或 Catalog 本身確實變更且 Repository Owner 明確要求時才處理。此分離不改變 App Installer 內既有 bundled Runtime 的產品契約，但 bundled Runtime 內容未變時不得因 App 發布而另外重打選裝 Runtime Package。
+fabDev App Release 與線上 Runtime Distribution 自 `v0.1.21` 起完全分離。`JimmyWon1028/fabdev` 的 App Release 只包含 Windows／macOS App Installer、App 與 Stable Manifest 及 checksum；不得加入、重建、複製或上傳線上 PHP、MariaDB、Node.js Runtime Package、Runtime Catalog 或 Runtime `.tar.gz`。選裝 Runtime Package 與 Catalog 只由獨立的 `JimmyWon1028/fabdev-runtimes` 管理，使用自己的 Catalog sequence、最低相容版本與發布生命週期，不跟隨 App SemVer 或 App Tag。一般 App／Agent／Desktop 功能修正及 App 進版不構成 Runtime 重新打包、Catalog 更新或 Runtime Release 授權；只有 Runtime 內容或 Catalog 本身確實變更且 Repository Owner 明確要求時才處理。此分離不改變 App Installer 內既有 bundled Runtime 的產品契約，但 bundled Runtime 內容未變時不得因 App 發布而另外重打選裝 Runtime Package。
 
 ## 目前 0.1.28 Stable 基線（2026-09-25）
 
@@ -75,23 +75,19 @@ Windows 修正與發布採分段 Gate，不得因每個小問題重跑整套流�
 1. 問題重現與證據：先確認錯誤來源、影響範圍及必要 log，不修改、不打包。
 2. 針對性修正：相關小修改只跑直接單元／靜態測試、typecheck、format 與 `git diff --check`；同一批問題完成前不觸發完整 Windows CI。
 3. Windows 候選：同一批修正完成後只跑一次 Windows x64 CI 與 NSIS 靜態驗證；CI 成功不得宣稱已通過實機啟動。
-4. Repository Owner 實機 Gate：預設由 Repository Owner 測試安裝、啟動、移除、更新等耗時 Windows 流程，Codex 提供候選、步驟及通過標準；除非 Repository Owner 明確要求，Codex 不自行重跑這些實機流程。
-5. 只有 Repository Owner 明確回報目前 Gate 通過後，才進入下一 Gate。任一 Gate 失敗即停止，不執行後續完整 Runtime、跨平台或發布驗證。
-6. Stable 發布前再集中執行一次實際受影響的必要驗證；Windows 專屬修正不得因此打包或重測 macOS，也不得重跑未受影響的 PHP、MariaDB、Node.js、HTTPS 完整人工流程。
+4. 安裝或更新程序有變更時，由 Repository Owner 執行相應的實機驗收。程序未變時沿用既有結果，不另等候 Windows 候選確認。
+5. 單一平台的開發修正只做受影響的驗證。正式 App 發布依下節同時提供兩平台安裝包。
 
-## 固定的跨平台進版與發布順序
+## Windows 與 macOS 同步發布（2026-12-30 起）
 
-後續 App 版本固定由 Windows x64 推進版本號：先完成 Windows 實作、候選、CI 與 Repository Owner 實機 Gate；取得明確 Publish 授權後發布 Windows-first Stable Release。macOS ARM64 不獨立進版，也不阻擋 Windows 繼續下一個 App 版本；Repository Owner 可選擇暫時忽略 macOS，較舊且尚未包含 macOS Asset 的 Windows-first 版本不必逐版補齊。
+Repository Owner 要求發布 App Release 時，直接完成進版、兩平台打包、必要的 main 與 Annotated Tag 推送、附件上傳、驗證及 Publish，不另行要求確認。Windows x64 與 macOS ARM64 在同一個 Stable Release 一起公開。此流程取代先發布 Windows 再補 macOS 的舊流程。一般開發、測試或回報測試通過不觸發發布。
 
-Windows-first 只代表開發、推送與發布順序，不代表產品或版本是 Windows-only。共用 Domain Logic、Agent Protocol、TypeScript Contracts、設定格式與 UI 契約必須從實作開始就保留兩平台一致性；不得因 macOS 延後發布而加入未說明的 `platform` 條件或破壞既有 macOS 能力。Windows Publish 完成後即可結束該次 Windows Release 並開始下一個 Windows App 版本；Release Notes 與 `docs/FABDEV_PROGRESS.md` 應如實說明已提供哪些平台的安裝包。GitHub Release 名稱及發布說明主標題固定為 `fabDev <版本號>`，例如 `fabDev 0.1.34`。公開說明不使用「Windows-first」字樣。
-
-Repository Owner 要求補 macOS 時，只補當時最新 Windows Stable 的相同版本，並使用該版本已發布 Annotated Tag 的相同程式碼與 Tag Commit；不得替較舊且尚未包含 macOS Asset 的 Windows-first Release 補版後把它重新設為 Latest。補版不增加版本號、不建立或移動 Tag，也不重新建置或覆蓋已發布的 Windows Binary。若 macOS 建置或驗證發現必須修改任何程式碼、共用設定或既有 Binary，禁止把不同 Commit 或 dirty-worktree 產物補入原 Release；必須停止並告知 Repository Owner，先把修正納入下一個 Windows Patch 版本並完成 Windows-first Publish，之後 macOS 再補該最新版本。已發布 Release 的同版補齊只能新增 macOS DMG 與其個別 checksum，並依 `docs/PUBLIC_RELEASE_SPEC.md` 替換跨平台 `SHA256SUMS`、App Manifest、Stable Manifest 與 Release Notes；Windows Setup、fabDev Connect、其個別 checksum、版本、Tag、Commit、`publishedAt` 與 Release ID 必須保持不變。
-
-macOS 同版補發布固定沿用 `v0.1.22` 已驗證的快速流程。只有 Repository Owner 明確說「重新打包」後，才從目標 Tag Commit 建立隔離的 detached worktree 並建置 App／DMG，不修改程式碼。建置前先比較上一個已驗證 macOS Stable 與目標版本的 bundled Runtime manifest、descriptor、建置腳本及封裝腳本；若 bundled Runtime 內容與封裝契約均未變，必須重用已驗證且 SHA-256 相符的 dnsmasq、Nginx、PHP 等內建 Runtime Archive，不得重新執行耗時的 Runtime 原始碼建置。重用前仍須同時驗證 descriptor SHA-256，並與上一個已驗證 DMG 內的 Runtime Archive 做逐位元或 SHA-256 比對；若內容有變、缺少可信來源或任何雜湊不符，立即停止重用，只重新建置實際受影響的 bundled Runtime。App Release 仍不得包含已分離的線上 Runtime Package、Catalog 或 Runtime `.tar.gz`。
-
-DMG 完成後必須驗證 `hdiutil verify`、外部 checksum、掛載後內部 `SHA256SUMS`、App／CLI／Helper 的 ad-hoc codesign、所有主要 Binary 的 macOS ARM64 架構、App 版本、bundled Runtime manifest 與內建 Runtime Archive 一致性。補入既有 Stable Release 前，先下載並驗證全部既有 Asset，使用原本 Manifest 的 `publishedAt` 產生同時包含 Windows x64 與 macOS ARM64 的 App Manifest；上傳範圍只能是新增的 macOS DMG、其個別 checksum，以及需要替換的跨平台 `SHA256SUMS`、App Manifest、Stable Manifest。上傳後重新下載全部 Release Assets，逐檔比對、驗證個別與總 SHA-256、確認 Windows Binary 的 Asset ID／大小／digest 未變，再以未登入公開 URL 驗證 Latest Release、Stable Manifest 與 macOS DMG 均可下載。Release Notes 與中英文 README 必須同步改為已補齊 macOS；除非 Repository Owner 另行要求，README 只保留本機修改，不自行 commit 或 push。安裝、啟動、更新與移除等人工驗收仍由 Repository Owner 執行。
-
-Windows-first Stable 尚只提供 Windows x64 Asset 的期間，macOS App 可能因 Latest Manifest 尚無對應 Installer 而回報更新檢查錯誤；這是延後或忽略 macOS 發布時必須接受並如實記錄的影響，不得誤稱 macOS 已有該版本。macOS 補齊完成後必須從公開 URL 重新下載並驗證全部 App Assets、大小、GitHub digest、個別與總 SHA-256、兩份 Manifest 的逐位元一致性，以及 Latest Manifest 同時且只包含 Windows x64 與 macOS ARM64 Installer；完成這些檢查後才可宣稱最新 Stable 已補齊 macOS。
+- 使用同一版本與同一個乾淨的 main Commit。Windows 沿用該 Commit 通過 CI 與 NSIS 檢查的安裝包。macOS 從相同 Annotated Tag 的 Commit 建立隔離 detached worktree，建置既有 Unsigned Community DMG。不得混用不同 Commit、移動已發布的 Tag 或覆蓋已發布的 Binary。
+- macOS 建置前，比較上一個已驗證版本與目標版本的 bundled Runtime manifest、descriptor、建置及封裝腳本。內容與封裝契約未變時，核對 descriptor SHA-256，並與上一版已驗證 DMG 內的 Archive 逐位元或 SHA-256 比對後重用。缺少可信來源、內容改變或雜湊不符時，只重建受影響的內建 Runtime。
+- 驗證 DMG 的 `hdiutil verify`、外部 checksum、掛載後內部 `SHA256SUMS`、App／Agent／CLI／Helper 的 ad-hoc codesign、ARM64 架構、版本及內建 Runtime 一致性。
+- 在同一份未公開草稿放入兩個安裝包、各自的 checksum、`SHA256SUMS`、`fabdev-app-v1.json` 和 `fabdev-stable-v1.json`。重新下載驗證成功後直接 Publish 為 Latest。任一平台未通過驗證時不發布單一平台。
+- 發布後以未登入的公開網址重新下載全部附件，核對大小、GitHub digest、逐位元內容、個別與總 SHA-256。確認兩份 Manifest 逐位元相同，Latest Manifest 同時且只列 Windows x64 與 macOS ARM64 安裝包。
+- GitHub Release 名稱與發布說明主標題固定為 `fabDev <版本號>`，例如 `fabDev 0.1.35`。公開說明不使用「Windows-first」字樣。同步更新 Release Notes、`docs/FABDEV_PROGRESS.md` 與中英文 README。除非另有要求，README 只保留本機修改，不自行 commit 或 push。
 
 ## HTTPS、Helper 與 MCP 開發經驗
 
